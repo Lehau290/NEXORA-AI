@@ -75,8 +75,12 @@ const OnlineAudio = {
       };
     }
 
-    // Load default Lofi stations silently for instant access
-    this.loadCategory("lofi", true);
+    // Defer initial radio station preload to browser idle time so page load stays super fast
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(() => this.loadCategory("lofi", true), { timeout: 3500 });
+    } else {
+      setTimeout(() => this.loadCategory("lofi", true), 2000);
+    }
   },
 
   async loadCategory(category = "lofi", silent = false) {

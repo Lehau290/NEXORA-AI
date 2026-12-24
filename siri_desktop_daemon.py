@@ -6,11 +6,13 @@ Chỉ cần nói "Hey Seri" hoặc "Seri" -> trả lời ngay bằng giọng n�
 """
 
 import ctypes
+import hashlib
 import io
 import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import wave
@@ -35,7 +37,7 @@ import speech_recognition as sr
 from config import Config
 from ai_service import get_ai_provider
 from web_search_service import WebSearchService
-from routes.siri_routes import _synthesize_google_female_tts, WMO_WEATHER_VI, CITY_ALIASES, fetch_youtube_videos
+from routes.siri_routes import _synthesize_google_female_tts, _SIRI_SESSION, WMO_WEATHER_VI, CITY_ALIASES, fetch_youtube_videos
 
 LOG_FILE = BASE_DIR / "siri_daemon.log"
 CACHE_DIR = Path(tempfile.gettempdir()) / "nexora_siri_audio"
@@ -67,6 +69,9 @@ def log(msg: str):
     except Exception:
         pass
     try:
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > 400_000:
+            tail = LOG_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()[-150:]
+            LOG_FILE.write_text("\n".join(tail) + "\n", encoding="utf-8")
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
@@ -127,8 +132,13 @@ def clean_text_for_speech(text: str) -> str:
     return text
 
 
+def _cached_mp3_path(text: str) -> Path:
+    digest = hashlib.md5(text.encode("utf-8")).hexdigest()[:16]
+    return CACHE_DIR / f"tts_{digest}.mp3"
+
+
 def speak_female(text: str, use_cached_greeting: bool = False):
-    """Speak text aloud through PC speakers using cute female Vietnamese voice."""
+    """Speak text aloud through PC speakers using cute female Vietnamese voice (disk-cached for instant playback)."""
     clean = clean_text_for_speech(text)
     if not clean:
         return
@@ -138,7 +148,21 @@ def speak_female(text: str, use_cached_greeting: bool = False):
         return
 
     try:
-        audio_bytes = _synthesize_google_female_tts(clean[:650], tl="vi")
+        short_clean = clean[:650]
+        # Reuse disk-cached MP3 for frequent short confirmations (0ms network latency!)
+        if len(short_clean) <= 140:
+            cached_path = _cached_mp3_path(short_clean)
+            if cached_path.exists() and cached_path.stat().st_size > 1000:
+                play_mp3_file(cached_path, cute_speed=1090)
+                return
+            audio_bytes = _synthesize_google_female_tts(short_clean, tl="vi")
+            if not audio_bytes:
+                return
+            cached_path.write_bytes(audio_bytes)
+            play_mp3_file(cached_path, cute_speed=1090)
+            return
+
+        audio_bytes = _synthesize_google_female_tts(short_clean, tl="vi")
         if not audio_bytes:
             return
         tmp_mp3 = CACHE_DIR / f"reply_{int(time.time() * 1000)}.mp3"
@@ -155,15 +179,36 @@ def speak_female(text: str, use_cached_greeting: bool = False):
 
 
 def preload_greeting():
-    if GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
-        return
-    try:
-        data = _synthesize_google_female_tts(GREETING_TEXT, tl="vi")
-        if data:
-            GREETING_MP3.write_bytes(data)
-            log(f"Đã tải sẵn giọng chào nữ ({len(data)} bytes).")
-    except Exception as e:
-        log(f"Chưa preload được câu chào: {e}")
+    if not (GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000):
+        try:
+            data = _synthesize_google_female_tts(GREETING_TEXT, tl="vi")
+            if data:
+                GREETING_MP3.write_bytes(data)
+                log(f"Đã tải sẵn giọng chào nữ ({len(data)} bytes).")
+        except Exception as e:
+            log(f"Chưa preload được câu chào: {e}")
+
+    # Pre-warm common control confirmations in background thread so voice actions respond instantaneously
+    def _prewarm_common():
+        common_phrases = [
+            "Dạ em đã tự động tắt và đóng video YouTube cho chủ nhân rồi ạ!",
+            "Dạ em đã dừng phát video cho chủ nhân rồi ạ!",
+            "Dạ em đã tăng âm lượng lên cho chủ nhân rồi ạ.",
+            "Dạ em đã giảm âm lượng xuống cho chủ nhân rồi ạ.",
+            "Dạ em đã tắt tiếng hệ thống ạ.",
+            "Dạ em đã mở lại âm thanh cho chủ nhân rồi ạ.",
+        ]
+        for phrase in common_phrases:
+            try:
+                p = _cached_mp3_path(phrase)
+                if not (p.exists() and p.stat().st_size > 1000):
+                    data = _synthesize_google_female_tts(phrase, tl="vi")
+                    if data:
+                        p.write_bytes(data)
+            except Exception:
+                pass
+
+    threading.Thread(target=_prewarm_common, daemon=True).start()
 
 
 def extract_wake_word(text: str):
@@ -273,7 +318,7 @@ def fetch_weather_text(city_raw: str) -> str:
     city_key = city_raw.lower().strip(" .,?!-")
     search_name = CITY_ALIASES.get(city_key, city_raw or "Ho Chi Minh City")
     try:
-        geo = requests.get(
+        geo = _SIRI_SESSION.get(
             "https://geocoding-api.open-meteo.com/v1/search",
             params={"name": search_name, "count": 1, "language": "vi", "format": "json"},
             timeout=8,
@@ -283,7 +328,7 @@ def fetch_weather_text(city_raw: str) -> str:
             lat, lon, loc = res[0]["latitude"], res[0]["longitude"], res[0].get("name", city_raw)
         else:
             lat, lon, loc = 10.8231, 106.6297, "Thành phố Hồ Chí Minh"
-        wx = requests.get(
+        wx = _SIRI_SESSION.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
                 "latitude": lat,
@@ -694,7 +739,7 @@ def main():
                     in_conversation = False
                     continue
 
-                heard = listener.listen_once(wait_timeout=min(remaining, 8.0), max_phrase_sec=10.0, silence_stop_sec=1.2)
+                heard = listener.listen_once(wait_timeout=min(remaining, 8.0), max_phrase_sec=10.0, silence_stop_sec=0.95)
                 if not heard:
                     continue
 
@@ -734,7 +779,7 @@ def main():
                 continue
 
             # STANDBY MODE: Wait silently for "Hey Seri" / "Seri" OR direct media/volume commands
-            heard = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.95)
+            heard = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.72)
             if not heard:
                 continue
             log(f"[Nghe được]: {heard}")

@@ -34,12 +34,14 @@ def verify_password(stored_password: str, provided_password: str) -> bool:
 from contextlib import contextmanager
 
 def get_db():
-    """Get SQLite database connection with row factory, WAL mode and timeout."""
+    """Get SQLite database connection with row factory, RAM cache, mmap and timeout."""
     conn = sqlite3.connect(Config.DATABASE_PATH, timeout=20.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA cache_size = -16000")
+    conn.execute("PRAGMA mmap_size = 67108864")
     conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
@@ -59,6 +61,7 @@ def db_transaction():
 def init_db():
     """Initialize all 15 required tables and seed data."""
     conn = get_db()
+    conn.execute("PRAGMA journal_mode = WAL")
     cursor = conn.cursor()
 
     cursor.executescript("""
@@ -302,7 +305,9 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_ai_memories_user ON ai_memories(user_id);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_admin ON audit_logs(admin_id);
     CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id);
+    CREATE INDEX IF NOT EXISTS idx_conversations_user_updated ON conversations(user_id, updated_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_chunks_doc ON document_chunks(document_id);
     CREATE INDEX IF NOT EXISTS idx_workflows_user ON workflows(user_id);
     CREATE INDEX IF NOT EXISTS idx_usage_user ON usage_logs(user_id);

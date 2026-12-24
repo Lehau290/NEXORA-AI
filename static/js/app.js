@@ -12,6 +12,19 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
+// Scoped Lucide icon renderer: only parses newly inserted DOM subtree instead of full 2000-line document!
+function renderIcons(rootEl = null) {
+  if (typeof lucide === "undefined" || typeof lucide.createIcons !== "function") return;
+  if (rootEl) {
+    if (!rootEl.querySelector || !rootEl.querySelector("[data-lucide]")) return;
+    try {
+      lucide.createIcons({ nodes: [rootEl] });
+      return;
+    } catch {}
+  }
+  lucide.createIcons();
+}
+
 function showToast(message, type = "info") {
   const container = document.getElementById("toast-container");
   if (!container) return;
@@ -31,7 +44,7 @@ function showToast(message, type = "info") {
   `;
 
   container.appendChild(toast);
-  lucide.createIcons();
+  renderIcons(toast);
 
   requestAnimationFrame(() => {
     toast.classList.remove("translate-y-2", "opacity-0");
@@ -306,7 +319,7 @@ const App = {
           ${c.is_favorite ? '<i data-lucide="star" class="w-3 h-3 fill-amber-400 text-amber-400 flex-shrink-0"></i>' : ''}
         </a>
       `).join("");
-      lucide.createIcons();
+      renderIcons(container);
     } catch (e) {
       console.error(e);
     }
@@ -397,7 +410,7 @@ const App = {
       }
     }
 
-    lucide.createIcons();
+    renderIcons(document.getElementById(`view-${this.currentRoute}`) || null);
     window.scrollTo(0, 0);
   },
 
@@ -408,9 +421,12 @@ const App = {
       greetingEl.textContent = user.full_name;
     }
 
-    // Load recommended agents
+    // Load recommended agents & recent conversations in parallel (eliminates sequential waterfall!)
     try {
-      const res = await API.get("/api/agents");
+      const [res, convRes] = await Promise.all([
+        API.get("/api/agents"),
+        API.get("/api/chat/conversations")
+      ]);
       const container = document.getElementById("dashboard-recommended-agents");
       if (container) {
         container.innerHTML = (res.agents || []).slice(0, 4).map(a => `
@@ -427,8 +443,6 @@ const App = {
         `).join("");
       }
 
-      // Load recent conversations for center dashboard
-      const convRes = await API.get("/api/chat/conversations");
       const convContainer = document.getElementById("dashboard-recent-convs");
       if (convContainer) {
         if (!convRes.conversations?.length) {
@@ -446,13 +460,13 @@ const App = {
               <i data-lucide="chevron-right" class="w-4 h-4 text-slate-500 group-hover:text-slate-200 transition-colors flex-shrink-0"></i>
             </a>
           `).join("");
+          renderIcons(convContainer);
         }
       }
 
     } catch (e) {
       console.error(e);
     }
-    lucide.createIcons();
   }
 };
 

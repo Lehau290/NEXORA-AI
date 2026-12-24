@@ -5,6 +5,12 @@
 const API = {
   TOKEN_KEY: "nexora_access_token",
   USER_KEY: "nexora_user_data",
+  _getCache: new Map(),
+  _cacheablePrefixes: ["/api/agents", "/api/system/status"],
+
+  clearCache() {
+    this._getCache.clear();
+  },
 
   isStaticMode() {
     return window.location.hostname.includes("github.io") || window.location.protocol === "file:";
@@ -42,6 +48,7 @@ const API = {
   },
 
   logout() {
+    this.clearCache();
     this.setToken(null);
     this.setUser(null);
     window.location.hash = "#/";
@@ -52,6 +59,17 @@ const API = {
     // If running statically on GitHub Pages, handle via local client-side data adapter
     if (this.isStaticMode()) {
       return this.handleStaticFallback(endpoint, options);
+    }
+
+    const method = (options.method || "GET").toUpperCase();
+    const isCacheableGet = method === "GET" && this._cacheablePrefixes.some(p => endpoint === p || endpoint.startsWith(p + "?"));
+    if (method !== "GET") {
+      this.clearCache();
+    } else if (isCacheableGet) {
+      const hit = this._getCache.get(endpoint);
+      if (hit && (Date.now() - hit.ts) < 25000) {
+        return hit.data;
+      }
     }
 
     const headers = options.headers || {};
@@ -75,6 +93,7 @@ const API = {
       
       if (response.status === 401) {
         if (!endpoint.includes("/api/auth/login") && !endpoint.includes("/api/auth/register")) {
+          this.clearCache();
           this.setToken(null);
           this.setUser(null);
           window.dispatchEvent(new CustomEvent("nexora:unauthorized"));
@@ -88,6 +107,9 @@ const API = {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(data.error || `Yêu cầu thất bại (${response.status})`);
+      }
+      if (isCacheableGet) {
+        this._getCache.set(endpoint, { ts: Date.now(), data });
       }
       return data;
     } catch (err) {

@@ -2,12 +2,40 @@ import asyncio
 import json
 import re
 import time
+from collections import OrderedDict
 import requests
+from requests.adapters import HTTPAdapter
 from flask import Blueprint, request, jsonify, Response
 from web_search_service import WebSearchService
 
 siri_bp = Blueprint("siri_bp", __name__)
-_CURRENCY_CACHE = {"ts": 0, "rates": None}
+
+# Shared Keep-Alive HTTP pool for Weather, TTS, Currency, Radio & YouTube
+_SIRI_SESSION = requests.Session()
+_SIRI_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_SIRI_SESSION.mount("https://", _SIRI_ADAPTER)
+_SIRI_SESSION.mount("http://", _SIRI_ADAPTER)
+
+_CURRENCY_CACHE = {"ts": 0.0, "rates": None}
+_WEATHER_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+_RADIO_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+_YOUTUBE_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+_TTS_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+
+
+def _cache_get(store: OrderedDict, key: str, ttl: float):
+    item = store.get(key)
+    if item and (time.time() - item[0]) < ttl:
+        store.move_to_end(key)
+        return item[1]
+    return None
+
+
+def _cache_set(store: OrderedDict, key: str, value, max_size: int = 64):
+    store[key] = (time.time(), value)
+    store.move_to_end(key)
+    while len(store) > max_size:
+        store.popitem(last=False)
 
 VOICE_PRESETS = {
     "cute_vi": {"engine": "google", "tl": "vi"},
@@ -75,8 +103,12 @@ def get_live_weather():
     city_key = raw_city.lower().strip(" .,?!-")
     search_name = CITY_ALIASES.get(city_key, raw_city)
 
+    cached_wx = _cache_get(_WEATHER_CACHE, search_name.lower(), ttl=600.0)
+    if cached_wx:
+        return jsonify(cached_wx)
+
     try:
-        geo_res = requests.get(
+        geo_res = _SIRI_SESSION.get(
             "https://geocoding-api.open-meteo.com/v1/search",
             params={"name": search_name, "count": 1, "language": "vi", "format": "json"},
             timeout=10
@@ -94,7 +126,7 @@ def get_live_weather():
             display_name = top.get("name", raw_city)
             country = top.get("country", "")
 
-        wx_res = requests.get(
+        wx_res = _SIRI_SESSION.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
                 "latitude": lat,
@@ -115,7 +147,7 @@ def get_live_weather():
         code = int(cur.get("weather_code", 0))
         desc, icon = WMO_WEATHER_VI.get(code, ("Thời tiết ổn định", "🌤️"))
 
-        return jsonify({
+        payload = {
             "success": True,
             "location": f"{display_name}, {country}".strip(", "),
             "temperature": round(cur.get("temperature_2m", 0), 1),
@@ -127,7 +159,9 @@ def get_live_weather():
             "temp_max": round((daily.get("temperature_2m_max") or [0])[0], 1),
             "temp_min": round((daily.get("temperature_2m_min") or [0])[0], 1),
             "rain_chance": (daily.get("precipitation_probability_max") or [0])[0],
-        })
+        }
+        _cache_set(_WEATHER_CACHE, search_name.lower(), payload, max_size=40)
+        return jsonify(payload)
     except Exception as e:
         return jsonify({"success": False, "error": f"Lỗi tra cứu thời tiết: {str(e)}"}), 500
 
@@ -202,10 +236,15 @@ def _split_tts_segments(text: str, max_len: int = 180):
 
 
 def _synthesize_google_female_tts(text: str, tl: str = "vi") -> bytes:
+    cache_key = f"{tl}:{text}"
+    cached = _cache_get(_TTS_CACHE, cache_key, ttl=3600.0)
+    if cached:
+        return cached
+
     audio_parts = []
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     for seg in _split_tts_segments(text, 180):
-        r = requests.get(
+        r = _SIRI_SESSION.get(
             "https://translate.google.com/translate_tts",
             params={"ie": "UTF-8", "client": "tw-ob", "tl": tl, "q": seg},
             headers=headers,
@@ -213,7 +252,10 @@ def _synthesize_google_female_tts(text: str, tl: str = "vi") -> bytes:
         )
         if r.status_code == 200 and r.content:
             audio_parts.append(r.content)
-    return b"".join(audio_parts)
+    data = b"".join(audio_parts)
+    if data and len(text) <= 260:
+        _cache_set(_TTS_CACHE, cache_key, data, max_size=64)
+    return data
 
 
 @siri_bp.route("/tts", methods=["POST"])
@@ -280,7 +322,7 @@ def live_currency_rates():
         return jsonify({"success": True, "rates_to_vnd": _CURRENCY_CACHE["rates"], "cached": True})
 
     try:
-        r = requests.get("https://open.er-api.com/v6/latest/VND", timeout=8)
+        r = _SIRI_SESSION.get("https://open.er-api.com/v6/latest/VND", timeout=8)
         if r.status_code == 200:
             raw = r.json().get("rates", {})
             rates_to_vnd = {"vnd": 1.0}
@@ -339,6 +381,11 @@ def list_online_audio_stations():
     category = (request.args.get("category") or "lofi").strip().lower()
     query = (request.args.get("q") or "").strip()
 
+    radio_key = f"{category}|{query.lower()}"
+    cached_radio = _cache_get(_RADIO_CACHE, radio_key, ttl=300.0)
+    if cached_radio:
+        return jsonify(cached_radio)
+
     params = {"limit": 18, "order": "votes", "reverse": "true", "hidebroken": "true"}
     if query:
         params["name"] = query
@@ -350,7 +397,7 @@ def list_online_audio_stations():
     stations = []
     for mirror in RADIO_MIRRORS:
         try:
-            r = requests.get(mirror, params=params, headers={"User-Agent": "NexoraAI/2.5"}, timeout=6)
+            r = _SIRI_SESSION.get(mirror, params=params, headers={"User-Agent": "NexoraAI/2.5"}, timeout=5)
             if r.status_code != 200:
                 continue
             for item in r.json():
@@ -393,15 +440,22 @@ def list_online_audio_stations():
         if not stations:
             stations = FALLBACK_STATIONS[:6]
 
-    return jsonify({"success": True, "category": category, "query": query, "stations": stations, "count": len(stations)})
+    payload = {"success": True, "category": category, "query": query, "stations": stations, "count": len(stations)}
+    _cache_set(_RADIO_CACHE, radio_key, payload, max_size=32)
+    return jsonify(payload)
 
 
 def fetch_youtube_videos(query: str, limit: int = 8):
-    """Search YouTube live and return direct watch/embed tracks (zero API key)."""
+    """Search YouTube live and return direct watch/embed tracks (zero API key, 5-min TTL cached)."""
     q = (query or "").strip()
     if not q:
         return []
-    r = requests.get(
+    yt_key = f"{q.lower()}|{limit}"
+    cached_yt = _cache_get(_YOUTUBE_CACHE, yt_key, ttl=300.0)
+    if cached_yt is not None:
+        return cached_yt
+
+    r = _SIRI_SESSION.get(
         "https://www.youtube.com/results",
         params={"search_query": q},
         headers={
@@ -446,6 +500,8 @@ def fetch_youtube_videos(query: str, limit: int = 8):
                 "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&enablejsapi=1&playsinline=1&rel=0",
                 "watchUrl": f"https://www.youtube.com/watch?v={vid}",
             })
+    if tracks:
+        _cache_set(_YOUTUBE_CACHE, yt_key, tracks, max_size=64)
     return tracks
 
 

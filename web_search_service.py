@@ -3,10 +3,21 @@ import html
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Dict, Any, List, Tuple
 import requests
+from requests.adapters import HTTPAdapter
+
+_SEARCH_SESSION = requests.Session()
+_SEARCH_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_SEARCH_SESSION.mount("https://", _SEARCH_ADAPTER)
+_SEARCH_SESSION.mount("http://", _SEARCH_ADAPTER)
+
+_SEARCH_CACHE: "OrderedDict[str, Tuple[float, List[Dict[str, str]]]]" = OrderedDict()
+_SEARCH_CACHE_TTL = 180.0
+_SEARCH_CACHE_MAX = 64
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -75,7 +86,7 @@ class WebSearchService:
         """Fetch live web search results & snippets via Bing RSS (fast, reliable, direct URLs)."""
         results = []
         try:
-            r = requests.get(
+            r = _SEARCH_SESSION.get(
                 "https://www.bing.com/search",
                 params={"format": "rss", "q": query, "setlang": "vi"},
                 headers={"User-Agent": USER_AGENT, "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8"},
@@ -107,7 +118,7 @@ class WebSearchService:
         """Fetch real-time headlines & news directly from Google News Vietnam RSS."""
         results = []
         try:
-            r = requests.get(
+            r = _SEARCH_SESSION.get(
                 "https://news.google.com/rss/search",
                 params={"q": query, "hl": "vi", "gl": "VN", "ceid": "VN:vi"},
                 headers={"User-Agent": USER_AGENT},
@@ -141,7 +152,7 @@ class WebSearchService:
         """Fetch authoritative Vietnamese Wikipedia snippets for factual/entity queries."""
         results = []
         try:
-            r = requests.get(
+            r = _SEARCH_SESSION.get(
                 "https://vi.wikipedia.org/w/api.php",
                 params={
                     "action": "query",
@@ -179,7 +190,7 @@ class WebSearchService:
         if not url or "news.google.com" in url:
             return ""
         try:
-            r = requests.get(
+            r = _SEARCH_SESSION.get(
                 url,
                 headers={"User-Agent": USER_AGENT, "Accept-Language": "vi-VN,vi;q=0.9"},
                 timeout=3,
@@ -208,6 +219,13 @@ class WebSearchService:
         clean_q = WebSearchService.clean_query(query)
         if not clean_q:
             return []
+
+        cache_key = f"{clean_q.lower()}|{max_results}|{int(fetch_top_page)}"
+        now = time.time()
+        cached = _SEARCH_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _SEARCH_CACHE_TTL:
+            _SEARCH_CACHE.move_to_end(cache_key)
+            return [dict(item) for item in cached[1]]
 
         bing_res: List[Dict[str, str]] = []
         gnews_res: List[Dict[str, str]] = []
@@ -252,6 +270,12 @@ class WebSearchService:
                     if excerpt and len(excerpt) > len(item.get("snippet", "")):
                         item["excerpt"] = excerpt
                     break
+
+        if combined:
+            _SEARCH_CACHE[cache_key] = (now, [dict(item) for item in combined])
+            _SEARCH_CACHE.move_to_end(cache_key)
+            while len(_SEARCH_CACHE) > _SEARCH_CACHE_MAX:
+                _SEARCH_CACHE.popitem(last=False)
 
         return combined
 

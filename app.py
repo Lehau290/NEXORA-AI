@@ -1,5 +1,7 @@
+import gzip
 import os
 import sys
+import time
 
 if hasattr(sys.stdout, 'reconfigure'):
     try:
@@ -36,9 +38,15 @@ def create_app():
     # Enable CORS
     CORS(app, resources={r"/api/*": {"origins": "*"}})
 
-    # Explicit permissions & referrer headers so YouTube IFrame playback, Mic & Camera always work cleanly
+    _SETTINGS_CACHE = {"ts": 0.0, "data": {}}
+    _COMPRESSIBLE_TYPES = (
+        "text/html", "text/css", "text/javascript", "application/javascript",
+        "application/json", "text/plain", "image/svg+xml"
+    )
+
+    # Permissions, smart caching & Gzip compression for fast low-latency responses
     @app.after_request
-    def add_media_permission_headers(response):
+    def optimize_response_headers(response):
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault(
             "Permissions-Policy",
@@ -48,6 +56,36 @@ def create_app():
             'encrypted-media=(self "https://www.youtube.com" "https://www.youtube-nocookie.com"), '
             'microphone=(self), camera=(self)'
         )
+
+        # Smart cache headers for static assets vs HTML
+        path = request.path or ""
+        if path.startswith("/static/images/"):
+            response.headers["Cache-Control"] = "public, max-age=86400"
+        elif path.startswith("/static/"):
+            response.headers["Cache-Control"] = "public, max-age=300, must-revalidate"
+        elif path == "/":
+            response.headers["Cache-Control"] = "no-cache"
+
+        # Gzip compress compressible HTML/JS/CSS/JSON responses >= 1KB (saves ~75-80% bandwidth!)
+        mimetype = (response.mimetype or "").lower()
+        if (
+            response.status_code == 200
+            and "Content-Encoding" not in response.headers
+            and "gzip" in (request.headers.get("Accept-Encoding") or "").lower()
+            and mimetype in _COMPRESSIBLE_TYPES
+        ):
+            if response.direct_passthrough:
+                response.direct_passthrough = False
+            raw_data = response.get_data()
+            if len(raw_data) >= 1024:
+                compressed = gzip.compress(raw_data, compresslevel=5)
+                if len(compressed) < len(raw_data):
+                    response.set_data(compressed)
+                    response.headers["Content-Encoding"] = "gzip"
+                    response.headers["Content-Length"] = str(len(compressed))
+                    vary = response.headers.get("Vary", "")
+                    if "accept-encoding" not in vary.lower():
+                        response.headers["Vary"] = f"{vary}, Accept-Encoding".strip(", ")
         return response
 
     # Register Blueprints
@@ -77,30 +115,40 @@ def create_app():
     @app.route("/api/system/status", methods=["GET"])
     def system_status():
         keys_status = check_available_keys()
+        now = time.time()
+        need_settings = not _SETTINGS_CACHE["data"] or (now - _SETTINGS_CACHE["ts"]) > 30.0
 
-        # If user passed token, check their personal user_api_keys too
+        user_id = None
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             try:
                 from auth import decode_access_token
                 payload = decode_access_token(auth_header.split(" ")[1])
                 user_id = payload.get("sub")
-                if user_id:
-                    conn_u = get_db()
-                    u_keys = conn_u.execute("SELECT provider, is_active FROM user_api_keys WHERE user_id = ? AND is_active = 1", (user_id,)).fetchall()
-                    conn_u.close()
-                    for uk in u_keys:
-                        prov = uk["provider"].lower()
-                        if "claude" in prov: prov = "anthropic"
-                        keys_status[prov] = True
             except Exception:
                 pass
 
-        conn = get_db()
-        settings = conn.execute("SELECT key, value FROM system_settings").fetchall()
-        settings_map = {row["key"]: row["value"] for row in settings}
-        conn.close()
+        if user_id or need_settings:
+            conn = get_db()
+            try:
+                if user_id:
+                    u_keys = conn.execute(
+                        "SELECT provider, is_active FROM user_api_keys WHERE user_id = ? AND is_active = 1",
+                        (user_id,)
+                    ).fetchall()
+                    for uk in u_keys:
+                        prov = uk["provider"].lower()
+                        if "claude" in prov:
+                            prov = "anthropic"
+                        keys_status[prov] = True
+                if need_settings:
+                    settings = conn.execute("SELECT key, value FROM system_settings").fetchall()
+                    _SETTINGS_CACHE["data"] = {row["key"]: row["value"] for row in settings}
+                    _SETTINGS_CACHE["ts"] = now
+            finally:
+                conn.close()
 
+        settings_map = _SETTINGS_CACHE["data"]
         real_key_active = any(v for k, v in keys_status.items() if k != "universal")
         return jsonify({
             "status": "online",
@@ -203,5 +251,5 @@ app = create_app()
 
 if __name__ == "__main__":
     print(f"🚀 Khởi động NEXORA AI tại http://localhost:{Config.PORT}")
-    app.run(host=Config.HOST, port=Config.PORT, debug=Config.DEBUG)
+    app.run(host=Config.HOST, port=Config.PORT, debug=Config.DEBUG, threaded=True)
 

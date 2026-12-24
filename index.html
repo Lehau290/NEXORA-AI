@@ -6,6 +6,14 @@
   <title>NEXORA AI – Multi AI Agents Platform</title>
   <meta name="description" content="Nền tảng AI Agents chuyên nghiệp - One Platform. Multiple AI Agents. Infinite Possibilities.">
 
+  <!-- Preconnect to external CDNs & YouTube for faster first paint & video startup -->
+  <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://unpkg.com" crossorigin>
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+  <link rel="preconnect" href="https://www.youtube.com" crossorigin>
+  <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
+
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -27,18 +35,12 @@
     }
   </script>
 
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
-
-  <!-- Marked.js (Markdown) -->
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-
-  <!-- Highlight.js (Code Syntax Highlighting) -->
+  <!-- Non-blocking Deferred Libraries -->
+  <script src="https://unpkg.com/lucide@latest" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js" defer></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-
-  <!-- Chart.js -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js" defer></script>
 
   <!-- Custom Styles -->
   <link rel="stylesheet" href="static/css/splash.css">
@@ -1840,7 +1842,7 @@
         ✨ "Chào chủ nhân! Em là hầu gái đáng yêu của người đây ạ~"
       </p>
     </div>
-    <img src="static/images/mascot/rope-maid-source-1192x1320.png" alt="Nexora Mascot Maid" class="dsh-mascot-img cursor-pointer transition-transform hover:scale-110 active:scale-95" onclick="HarnessOS.interactMascot()" title="Bấm để được cô hầu gái dễ thương chăm sóc!">
+    <img src="static/images/mascot/rope-maid-source-1192x1320.png" alt="Nexora Mascot Maid" width="90" height="90" loading="lazy" decoding="async" class="dsh-mascot-img cursor-pointer transition-transform hover:scale-110 active:scale-95" onclick="HarnessOS.interactMascot()" title="Bấm để được cô hầu gái dễ thương chăm sóc!">
   </div>
   <!-- ============================================================
        IPHONE SIRI-STYLE FLOATING VOICE ASSISTANT OVERLAY & STANDBY PILL
@@ -2008,22 +2010,22 @@
 
   <!-- Official YouTube IFrame Player API -->
   <script src="https://www.youtube.com/iframe_api" async></script>
-  <!-- Scripts -->
-  <script src="static/js/api.js"></script>
-  <script src="static/js/chat.js"></script>
-  <script src="static/js/audio_stream.js"></script>
-  <script src="static/js/siri_skills.js"></script>
-  <script src="static/js/voice_assistant.js"></script>
-  <script src="static/js/agents.js"></script>
-  <script src="static/js/workflow.js"></script>
-  <script src="static/js/studio.js"></script>
-  <script src="static/js/knowledge.js"></script>
-  <script src="static/js/history.js"></script>
-  <script src="static/js/profile.js"></script>
-  <script src="static/js/admin.js"></script>
-  <script src="static/js/splash.js"></script>
-  <script src="static/js/harness_os.js"></script>
-  <script src="static/js/app.js"></script>
+  <!-- Scripts (deferred for faster first paint while preserving exact execution order) -->
+  <script src="static/js/api.js" defer></script>
+  <script src="static/js/chat.js" defer></script>
+  <script src="static/js/audio_stream.js" defer></script>
+  <script src="static/js/siri_skills.js" defer></script>
+  <script src="static/js/voice_assistant.js" defer></script>
+  <script src="static/js/agents.js" defer></script>
+  <script src="static/js/workflow.js" defer></script>
+  <script src="static/js/studio.js" defer></script>
+  <script src="static/js/knowledge.js" defer></script>
+  <script src="static/js/history.js" defer></script>
+  <script src="static/js/profile.js" defer></script>
+  <script src="static/js/admin.js" defer></script>
+  <script src="static/js/splash.js" defer></script>
+  <script src="static/js/harness_os.js" defer></script>
+  <script src="static/js/app.js" defer></script>
 </body>
 </html>
 

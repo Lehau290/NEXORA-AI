@@ -15,6 +15,12 @@ const Chat = {
   speechRecognition: null,
   isListening: false,
   currentUtterance: null,
+  _streamRafId: null,
+  _scrollRafId: null,
+  _pendingStreamBubble: null,
+  _pendingStreamText: "",
+  _streamRenderer: null,
+  _finalRenderer: null,
 
   async init(convId = null, agentId = null) {
     if (convId) {
@@ -264,8 +270,8 @@ const Chat = {
       </div>
     `;
     container.appendChild(div);
-    lucide.createIcons();
-    this.scrollToBottom();
+    if (typeof renderIcons === "function") renderIcons(div);
+    this.scrollToBottom(true);
   },
 
   appendAssistantMessage(content, time = null, msgId = null, citations = [], feedback = null) {
@@ -315,8 +321,8 @@ const Chat = {
     `;
 
     container.appendChild(div);
-    lucide.createIcons();
-    this.scrollToBottom();
+    if (typeof renderIcons === "function") renderIcons(div);
+    this.scrollToBottom(true);
   },
 
   buildCitationsBadge(citations) {
@@ -533,19 +539,16 @@ const Chat = {
               citations = dataJson.citations;
               if (citationsSlot) {
                 citationsSlot.innerHTML = this.buildCitationsBadge(citations);
-                lucide.createIcons();
+                if (typeof renderIcons === "function") renderIcons(citationsSlot);
               }
               if (typeof options.onCitations === "function") {
                 options.onCitations(citations);
               }
             }
           } else if (eventType === "chunk") {
-            this.clearThinking(liveBubble);
+            if (!accumulatedText) this.clearThinking(liveBubble);
             accumulatedText += dataJson.text;
-            if (liveBubble) {
-              liveBubble.innerHTML = this.parseMarkdown(accumulatedText);
-              this.scrollToBottom();
-            }
+            this._scheduleStreamRender(liveBubble, accumulatedText);
             if (typeof options.onChunk === "function") {
               options.onChunk(accumulatedText);
             }
@@ -556,9 +559,7 @@ const Chat = {
             }
           } else if (eventType === "error") {
             accumulatedText += `\n\n> ⚠️ **Thông báo**: ${dataJson.error}`;
-            if (liveBubble) {
-              liveBubble.innerHTML = this.parseMarkdown(accumulatedText);
-            }
+            this._flushStreamRender(liveBubble, accumulatedText, false);
           }
         }
       }
@@ -573,6 +574,10 @@ const Chat = {
       }
     } finally {
       this.abortController = null;
+      if (accumulatedText && liveBubble) {
+        // One final syntax-highlighted render at the end of streaming!
+        this._flushStreamRender(liveBubble, accumulatedText, false);
+      }
       this.finishStreaming(liveBubble, actionsSlot, savedMsgId);
     }
     return accumulatedText;
@@ -633,8 +638,9 @@ const Chat = {
         </button>
         ${likeHtml}
       `;
+      if (typeof renderIcons === "function") renderIcons(actionsSlot);
     }
-    lucide.createIcons();
+    if (liveBubble && typeof renderIcons === "function") renderIcons(liveBubble);
     this.scrollToBottom();
     window.dispatchEvent(new CustomEvent("nexora:refresh-conversations"));
   },
@@ -1265,47 +1271,85 @@ ORDER BY total_spent DESC;
     return `Hiện chưa kết nối được tới máy chủ Google Gemini (chưa có API Key). Bạn hãy vào mục **Hồ sơ & Cài đặt** nhập mã \`GEMINI_API_KEY\` để em trả lời thẳng, chính xác mọi câu hỏi nhé!`;
   },
 
-    parseMarkdown(text) {
+  _scheduleStreamRender(liveBubble, text) {
+    if (!liveBubble) return;
+    this._pendingStreamBubble = liveBubble;
+    this._pendingStreamText = text;
+    if (this._streamRafId) return;
+    this._streamRafId = requestAnimationFrame(() => {
+      this._streamRafId = null;
+      if (this._pendingStreamBubble) {
+        this._pendingStreamBubble.innerHTML = this.parseMarkdown(this._pendingStreamText, true);
+        this.scrollToBottom(false);
+      }
+    });
+  },
+
+  _flushStreamRender(liveBubble, text, streamingMode = false) {
+    if (this._streamRafId) {
+      cancelAnimationFrame(this._streamRafId);
+      this._streamRafId = null;
+    }
+    this._pendingStreamBubble = null;
+    this._pendingStreamText = "";
+    if (liveBubble) {
+      liveBubble.innerHTML = this.parseMarkdown(text, streamingMode);
+      this.scrollToBottom(false);
+    }
+  },
+
+  _getMarkdownRenderer(streamingMode = false) {
+    if (streamingMode && this._streamRenderer) return this._streamRenderer;
+    if (!streamingMode && this._finalRenderer) return this._finalRenderer;
+    const renderer = new marked.Renderer();
+    renderer.code = function(arg1, arg2) {
+      let codeStr = "";
+      let langStr = "";
+      if (typeof arg1 === "object" && arg1 !== null) {
+        codeStr = arg1.text || "";
+        langStr = arg1.lang || "";
+      } else {
+        codeStr = String(arg1 || "");
+        langStr = String(arg2 || "");
+      }
+      const validLang = langStr || "plaintext";
+      let highlighted = escapeHtml(codeStr);
+      // Skip expensive hljs highlighting during rapid streaming tokens; run once at stream end!
+      if (!streamingMode) {
+        try {
+          if (typeof hljs !== "undefined" && validLang && hljs.getLanguage(validLang)) {
+            highlighted = hljs.highlight(codeStr, { language: validLang }).value;
+          } else if (typeof hljs !== "undefined" && codeStr.length < 12000) {
+            highlighted = hljs.highlightAuto(codeStr).value;
+          }
+        } catch (e) {
+          highlighted = escapeHtml(codeStr);
+        }
+      }
+
+      return `
+        <div class="code-block-wrapper my-3">
+          <div class="code-header flex items-center justify-between px-4 py-2 bg-slate-900 border-b border-white/10 text-xs font-mono text-slate-400">
+            <span>${escapeHtml(validLang)}</span>
+            <button type="button" onclick="Chat.copyCodeBlock(this)" class="flex items-center gap-1 text-[11px] text-slate-400 hover:text-white transition-colors">
+              <i data-lucide="copy" class="w-3 h-3"></i>
+              <span>Copy</span>
+            </button>
+          </div>
+          <pre class="p-4 bg-[#0E121B] overflow-x-auto text-xs font-mono leading-relaxed"><code class="hljs language-${escapeHtml(validLang)}">${highlighted}</code></pre>
+        </div>
+      `;
+    };
+    if (streamingMode) this._streamRenderer = renderer;
+    else this._finalRenderer = renderer;
+    return renderer;
+  },
+
+  parseMarkdown(text, streamingMode = false) {
     if (!text) return "";
     try {
       if (typeof marked !== "undefined") {
-        const renderer = new marked.Renderer();
-        renderer.code = function(arg1, arg2) {
-          let codeStr = "";
-          let langStr = "";
-          if (typeof arg1 === "object" && arg1 !== null) {
-            codeStr = arg1.text || "";
-            langStr = arg1.lang || "";
-          } else {
-            codeStr = String(arg1 || "");
-            langStr = String(arg2 || "");
-          }
-          const validLang = langStr || "plaintext";
-          let highlighted = escapeHtml(codeStr);
-          try {
-            if (typeof hljs !== "undefined" && validLang && hljs.getLanguage(validLang)) {
-              highlighted = hljs.highlight(codeStr, { language: validLang }).value;
-            } else if (typeof hljs !== "undefined") {
-              highlighted = hljs.highlightAuto(codeStr).value;
-            }
-          } catch (e) {
-            highlighted = escapeHtml(codeStr);
-          }
-
-          return `
-            <div class="code-block-wrapper my-3">
-              <div class="code-header flex items-center justify-between px-4 py-2 bg-slate-900 border-b border-white/10 text-xs font-mono text-slate-400">
-                <span>${validLang}</span>
-                <button type="button" onclick="Chat.copyCodeBlock(this)" class="flex items-center gap-1 text-[11px] text-slate-400 hover:text-white transition-colors">
-                  <i data-lucide="copy" class="w-3 h-3"></i>
-                  <span>Copy</span>
-                </button>
-              </div>
-              <pre class="p-4 bg-[#0E121B] overflow-x-auto text-xs font-mono leading-relaxed"><code class="hljs language-${validLang}">${highlighted}</code></pre>
-            </div>
-          `;
-        };
-
+        const renderer = this._getMarkdownRenderer(streamingMode);
         return marked.parse(text, { renderer, breaks: true, gfm: true });
       }
     } catch (err) {
@@ -1397,11 +1441,18 @@ ORDER BY total_spent DESC;
     }
   },
 
-  scrollToBottom() {
-    const container = document.getElementById("chat-scroll-area");
-    if (container) {
-      container.scrollTop = container.scrollHeight;
-    }
+  scrollToBottom(force = true) {
+    if (this._scrollRafId) return;
+    this._scrollRafId = requestAnimationFrame(() => {
+      this._scrollRafId = null;
+      const container = document.getElementById("chat-scroll-area");
+      if (!container) return;
+      // Don't hijack scroll if user intentionally scrolled up while streaming
+      const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (force || distFromBottom < 180) {
+        container.scrollTop = container.scrollHeight;
+      }
+    });
   },
 
   // -------------------------------------------------------------

@@ -3,9 +3,16 @@ import json
 import time
 import re
 import requests
+from requests.adapters import HTTPAdapter
 from typing import Generator, Dict, Any, List
 from config import Config
 from database import get_db
+
+# Reusable Keep-Alive HTTP connection pool (saves ~150-350ms TLS handshake per AI call)
+_HTTP_SESSION = requests.Session()
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
+_HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
 class AIProviderException(Exception):
     def __init__(self, message: str, code: str = "AI_ERROR"):
@@ -94,7 +101,7 @@ class GeminiProvider(BaseAIProvider):
         for cur_model in candidate_models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{cur_model}:streamGenerateContent?alt=sse&key={self.api_key}"
             try:
-                response = requests.post(url, headers=headers, json=payload, stream=True, timeout=60)
+                response = _HTTP_SESSION.post(url, headers=headers, json=payload, stream=True, timeout=60)
                 if response.status_code == 200:
                     response.encoding = "utf-8"
                     for raw_line in response.iter_lines(decode_unicode=False):
@@ -163,7 +170,7 @@ class GeminiProvider(BaseAIProvider):
         for cur_model in candidate_models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{cur_model}:generateContent?key={self.api_key}"
             try:
-                res = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=60)
+                res = _HTTP_SESSION.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=60)
                 if res.status_code == 200:
                     data = res.json()
                     candidates = data.get("candidates", [])
@@ -209,7 +216,7 @@ class OpenAIProvider(BaseAIProvider):
             "temperature": kwargs.get("temperature", 0.7)
         }
         try:
-            res = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload, stream=True, timeout=60)
+            res = _HTTP_SESSION.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload, stream=True, timeout=60)
             if res.status_code != 200:
                 raise AIProviderException(f"OpenAI API Error ({res.status_code}): {res.text}")
             
@@ -246,7 +253,7 @@ class OpenAIProvider(BaseAIProvider):
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         payload = {"model": model, "messages": messages, "temperature": kwargs.get("temperature", 0.7)}
         try:
-            res = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload, timeout=60)
+            res = _HTTP_SESSION.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload, timeout=60)
             if res.status_code != 200:
                 raise AIProviderException(f"OpenAI API Error: {res.text}")
             data = res.json()
@@ -287,7 +294,7 @@ class AnthropicProvider(BaseAIProvider):
             payload["system"] = system_prompt
 
         try:
-            res = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, stream=True, timeout=60)
+            res = _HTTP_SESSION.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, stream=True, timeout=60)
             if res.status_code != 200:
                 raise AIProviderException(f"Anthropic API Error ({res.status_code}): {res.text}")
             
@@ -321,7 +328,7 @@ class AnthropicProvider(BaseAIProvider):
         if system_prompt:
             payload["system"] = system_prompt
         try:
-            res = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=60)
+            res = _HTTP_SESSION.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=60)
             if res.status_code != 200:
                 raise AIProviderException(f"Anthropic Error: {res.text}")
             data = res.json()
@@ -363,7 +370,7 @@ class DeepSeekProvider(BaseAIProvider):
             "temperature": kwargs.get("temperature", 0.7)
         }
         try:
-            res = requests.post("https://api.deepseek.com/chat/completions", headers=headers, json=payload, stream=True, timeout=60)
+            res = _HTTP_SESSION.post("https://api.deepseek.com/chat/completions", headers=headers, json=payload, stream=True, timeout=60)
             if res.status_code != 200:
                 raise AIProviderException(f"DeepSeek API Error ({res.status_code}): {res.text}")
             
@@ -401,7 +408,7 @@ class DeepSeekProvider(BaseAIProvider):
             "Content-Type": "application/json"
         }
         try:
-            res = requests.post("https://api.deepseek.com/chat/completions", headers=headers, json={"model": model, "messages": msgs}, timeout=60)
+            res = _HTTP_SESSION.post("https://api.deepseek.com/chat/completions", headers=headers, json={"model": model, "messages": msgs}, timeout=60)
             if res.status_code != 200:
                 raise AIProviderException(f"DeepSeek API Error: {res.text}")
             data = res.json()

@@ -72,11 +72,18 @@ const SiriSkills = {
   init() {
     this._ensureDefaults();
     this.volume = this.getSettings().volume ?? 0.9;
+    this._cachedAlarms = this._load(this.STORAGE_KEYS.ALARMS, []);
     this.startClockLoop();
     this.renderSuggestionsOnOverlay();
-    this.loadLiveCurrencyRates();
+    // Defer currency fetch to browser idle time so startup stays instantaneous
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(() => this.loadLiveCurrencyRates(), { timeout: 3000 });
+    } else {
+      setTimeout(() => this.loadLiveCurrencyRates(), 1500);
+    }
   },
 
+  _cachedAlarms: [],
   liveCurrencyToVnd: null,
 
   async loadLiveCurrencyRates() {
@@ -103,6 +110,9 @@ const SiriSkills = {
   _save(key, value) {
     try {
       localStorage.setItem(key, JSON.stringify(value));
+      if (key === this.STORAGE_KEYS.ALARMS) {
+        this._cachedAlarms = Array.isArray(value) ? value : [];
+      }
     } catch {}
   },
 
@@ -234,6 +244,12 @@ const SiriSkills = {
   },
 
   _tickClock() {
+    // Fast-path: zero work when no timers and no enabled alarms exist!
+    const hasTimers = this.timers.length > 0;
+    const alarms = this._cachedAlarms || [];
+    const hasEnabledAlarms = alarms.some(a => a.enabled);
+    if (!hasTimers && !hasEnabledAlarms) return;
+
     const now = Date.now();
 
     // 1. Update live countdown timers
@@ -251,12 +267,12 @@ const SiriSkills = {
     }
     if (changedTimer) this.renderFloatingTimerWidget();
 
-    // 2. Check scheduled alarms
+    // 2. Check scheduled alarms (only check once per minute or when enabled alarms exist)
+    if (!hasEnabledAlarms) return;
     const d = new Date();
     const curHH = String(d.getHours()).padStart(2, "0");
     const curMM = String(d.getMinutes()).padStart(2, "0");
     const curKey = `${d.toDateString()}-${curHH}:${curMM}`;
-    const alarms = this._load(this.STORAGE_KEYS.ALARMS, []);
     let alarmUpdated = false;
     for (const al of alarms) {
       if (al.enabled && al.time === `${curHH}:${curMM}` && al.lastTriggeredKey !== curKey) {
