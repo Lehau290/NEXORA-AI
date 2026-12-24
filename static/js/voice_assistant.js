@@ -37,14 +37,15 @@ const VoiceAssistant = {
   cachedGreetingBlob: null,
   cachedGreetingStyle: null,
 
-  // Flexible wake-word patterns covering "Hey Mipu", "Mipu", "Mipu ơi", "Hey Nexora" + Vietnamese STT variants
+  // Flexible wake-word patterns covering "Hey Mipu", "Mipu", "Mipu ơi" + real Vietnamese STT acoustic matches (bibo, bi bo, hi vivo, mibo, mipo...)
   wakeRegexList: [
-    /(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*pu|nexora|net\s*sora|nec\s*sora|nét\s*xô\s*ra|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mepu|my[\s-]*pu|nexora|trợ\s*lý|ai)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i
+    /(?:^|[\s,.;!?])(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|miphu|mibu|mibo|bibo|bi[\s-]*bo|bibu|vivo|vi\s*vo|nexora|trợ\s*lý)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i,
+    /^\s*(?:vivo|vi\s*vo)\s*[,.:;!?]*\s*$/i
   ],
 
-  standaloneWakeRegex: /^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*pu|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
+  standaloneWakeRegex: /^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
 
   // Hands-free direct video & volume voice commands allowed in standby even without saying "Hey Seri"
   directMediaControlRegex: /^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|(?:mở|xem|lướt|vào|bật)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|tik\s*tok|tích\s+tốc|tít\s+tốc|tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|tắt\s+nhạc|dừng\s+nhạc|(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi))*\s*[.!?]*\s*$/i,
@@ -728,31 +729,49 @@ const VoiceAssistant = {
       rec.lang = this.lang;
       rec.continuous = true;
       rec.interimResults = true;
-      rec.maxAlternatives = 1;
+      rec.maxAlternatives = 5;
 
       rec.onresult = (event) => {
-        // Combine transcript from the latest recognition window
+        // Combine transcript from the latest recognition window (plus all top-5 alternatives in standby)
         let finalSeg = "";
         let interimSeg = "";
+        const standbyAlts = [];
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
           const text = (res[0]?.transcript || "").trim();
           if (res.isFinal) finalSeg += (finalSeg ? " " : "") + text;
           else interimSeg += (interimSeg ? " " : "") + text;
+          for (let j = 0; j < res.length; j++) {
+            const altT = (res[j]?.transcript || "").trim();
+            if (altT) standbyAlts.push(this.dedupeTranscript(altT));
+          }
         }
         const combinedLatest = (finalSeg + " " + interimSeg).trim();
         if (!combinedLatest) return;
 
-        // MODE 1: STANDBY — Listen silently for "Hey Siri" / "Hey Seri" OR direct video/volume commands
+        // MODE 1: STANDBY — Listen silently for "Hey Mipu" / "Mipu" OR direct video/volume/TikTok commands
         if (this.state === "standby") {
           const cleanLatest = this.dedupeTranscript(combinedLatest);
+          const candidateList = [cleanLatest, ...standbyAlts];
           // Hands-free direct media/volume control (no wake word required!)
-          if (this.directMediaControlRegex.test(cleanLatest) && finalSeg) {
-            this.playSendChime();
-            this.submitVoiceQuery(cleanLatest);
-            return;
+          if (finalSeg) {
+            const directHit = candidateList.find(t => this.directMediaControlRegex.test(t));
+            if (directHit) {
+              this.playSendChime();
+              this.submitVoiceQuery(directHit);
+              return;
+            }
           }
-          const wake = this.extractWakeWord(cleanLatest);
+          let wake = { triggered: false, command: "" };
+          let matchedText = cleanLatest;
+          for (const cand of candidateList) {
+            const w = this.extractWakeWord(cand);
+            if (w.triggered) {
+              wake = w;
+              matchedText = cand;
+              break;
+            }
+          }
           if (wake.triggered) {
             if (wake.command && wake.command.length >= 2) {
               // User spoke wake word + command in one breath -> answer immediately
@@ -766,8 +785,8 @@ const VoiceAssistant = {
               this.updateResponseUI("");
               this.scheduleAutoSend(1450);
             } else {
-              // User called "Hey Seri" / "Seri" -> ALWAYS reply "Dạ, chủ nhân có yêu cầu gì ạ?" then listen!
-              this.respondToWakeCall(cleanLatest);
+              // User called "Hey Mipu" / "Mipu" -> ALWAYS reply "Dạ, chủ nhân có yêu cầu gì ạ?" then listen!
+              this.respondToWakeCall("Hey Mipu");
             }
           }
           return;

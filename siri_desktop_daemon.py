@@ -60,16 +60,23 @@ SAMPLE_RATE = 16000
 BLOCK_DURATION = 0.1  # 100ms chunks
 BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 
-_MIPU_TOKEN = r"(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*pu)"
+_MIPU_TOKEN = (
+    r"(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|"
+    r"mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|"
+    r"bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|"
+    r"vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*p[uú]|mi[\s-]*phú|mỹ[\s-]*phú)"
+)
+_WAKE_PREFIX = r"(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)"
 
 WAKE_PATTERNS = [
-    re.compile(rf"(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:{_MIPU_TOKEN}|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
-    re.compile(rf"(?:^|[\s,.;!?])(?:{_MIPU_TOKEN}|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(rf"(?:^|[\s,.;!?]){_WAKE_PREFIX}\s*(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(rf"(?:^|[\s,.;!?])(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)", re.I),
     re.compile(rf"(?:^|[\s,.;!?]){_MIPU_TOKEN}(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(r"^\s*(?:vivo|vi\s*vo)\s*[,.:;!?]*\s*$", re.I),
 ]
 
 STANDALONE_WAKE = re.compile(
-    rf"^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:{_MIPU_TOKEN}|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$",
+    rf"^\s*(?:{_WAKE_PREFIX}\s*)?(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$",
     re.I,
 )
 
@@ -383,7 +390,7 @@ DIRECT_MEDIA_CONTROL_RE = re.compile(
     r"(?:mở|xem|lướt|vào|bật|tắt|đóng)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|tik\s*tok|tích\s+tốc|tít\s+tốc|"
     r"tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|"
     r"tắt\s+nhạc|dừng\s+nhạc|tạm\s+dừng\s+nhạc|"
-    r"(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|"
+    r"(?:tăng|giảm|hạ|chỉnh|đặt|giá)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|về|mức|tối\s+đa|một\s+nửa|\d{1,3}\s*%?)){0,3}|"
     r"(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|"
     r"tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)"
     r"(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi|hộ\s+tôi))*\s*[.!?]*\s*$",
@@ -483,6 +490,13 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
             else:
                 set_windows_volume_percent(100)
             return "Dạ em đã tăng âm lượng lên tối đa 100 phần trăm ạ."
+        if "một nửa" in p or (num_m and re.search(r"(mức|về|đặt|chỉnh|còn)\s+\d{1,3}", p)):
+            target_pct = 50 if "một nửa" in p and not num_m else max(0, min(100, int(num_m.group(1))))
+            if media_ctrl:
+                media_ctrl("volume_set", target_pct)
+            else:
+                set_windows_volume_percent(target_pct)
+            return f"Dạ em đã chỉnh âm lượng về mức {target_pct} phần trăm rồi ạ."
         if re.search(r"(tăng|to\s+(?:hơn|lên)|lớn\s+(?:hơn|lên)|vặn\s+(?:to|lớn)|cho\s+(?:to|lớn)|mở\s+to)", p):
             delta = int(num_m.group(1)) if num_m else 14
             steps = max(2, min(40, round(delta / 2)))
@@ -491,7 +505,7 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
             else:
                 windows_volume_key(0xAF, steps)
             return f"Dạ em đã tăng âm lượng lên cho chủ nhân rồi ạ."
-        if re.search(r"(giảm|hạ|nhỏ\s+(?:lại|hơn|xuống)|bé\s+(?:lại|hơn|xuống)|vặn\s+(?:nhỏ|bé)|cho\s+(?:nhỏ|bé))", p):
+        if re.search(r"(giảm|hạ|giá\s+âm|nhỏ\s+(?:lại|hơn|xuống)|bé\s+(?:lại|hơn|xuống)|vặn\s+(?:nhỏ|bé)|cho\s+(?:nhỏ|bé))", p):
             delta = int(num_m.group(1)) if num_m else 14
             steps = max(2, min(40, round(delta / 2)))
             if media_ctrl:
@@ -776,8 +790,8 @@ class ContinuousMicListener:
         except Exception as e:
             log(f"Không hiệu chuẩn được micro: {e}")
 
-    def listen_once(self, wait_timeout: float = 12.0, max_phrase_sec: float = 7.5, silence_stop_sec: float = 1.05):
-        """Record one spoken utterance using VAD and return Vietnamese transcript (or '')."""
+    def listen_once(self, wait_timeout: float = 12.0, max_phrase_sec: float = 7.5, silence_stop_sec: float = 1.05, return_alternatives: bool = False):
+        """Record one spoken utterance using VAD and return Vietnamese transcript (or list of top alternatives)."""
         speech_blocks = []
         pre_buffer = []
         started = False
@@ -803,7 +817,7 @@ class ContinuousMicListener:
                     else:
                         elapsed_wait += BLOCK_DURATION
                         if elapsed_wait >= wait_timeout:
-                            return ""
+                            return [] if return_alternatives else ""
                 else:
                     speech_blocks.append(mono.copy())
                     phrase_sec += BLOCK_DURATION
@@ -815,20 +829,30 @@ class ContinuousMicListener:
                         break
 
         if not speech_blocks or phrase_sec < 0.35:
-            return ""
+            return [] if return_alternatives else ""
 
         pcm_float = np.concatenate(speech_blocks)
         pcm_bytes = np.clip(pcm_float * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
         audio_data = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
         try:
+            if return_alternatives:
+                raw = self.recognizer.recognize_google(audio_data, language="vi-VN", show_all=True)
+                if isinstance(raw, dict) and raw.get("alternative"):
+                    alts = [
+                        (a.get("transcript") or "").strip()
+                        for a in raw["alternative"][:5]
+                        if (a.get("transcript") or "").strip()
+                    ]
+                    return alts
+                return []
             text = self.recognizer.recognize_google(audio_data, language="vi-VN")
             return (text or "").strip()
         except sr.UnknownValueError:
-            return ""
+            return [] if return_alternatives else ""
         except Exception as e:
             log(f"Speech API warning: {e}")
-            return ""
+            return [] if return_alternatives else ""
 
 
 def main():
@@ -903,25 +927,34 @@ def main():
                 continue
 
             # STANDBY MODE: Wait silently for "Hey Mipu" / "Mipu" OR direct media/volume commands
-            heard = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.72)
-            if not heard:
+            # Inspect top-5 Google STT alternatives so custom name "Mipu" triggers with near-100% accuracy!
+            alts = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.72, return_alternatives=True)
+            if not alts:
                 continue
-            log(f"[Nghe được]: {heard}")
+            heard = alts[0]
+            log(f"[Nghe được]: {heard}" + (f" (khác: {', '.join(alts[1:3])})" if len(alts) > 1 else ""))
 
             # Allow hands-free direct commands like "tắt video", "giảm âm lượng", "tăng âm lượng", "TikTok" without needing "Hey Mipu"!
-            if DIRECT_MEDIA_CONTROL_RE.match(heard):
-                log(f"[Lệnh nhanh không cần Hey Mipu]: {heard}")
+            direct_hit = next((a for a in alts if DIRECT_MEDIA_CONTROL_RE.match(a)), None)
+            if direct_hit:
+                log(f"[Lệnh nhanh không cần Hey Mipu]: {direct_hit}")
                 play_chime(659, 880)
-                reply = handle_command(heard)
+                reply = handle_command(direct_hit)
                 if reply:
                     log(f"[Mipu trả lời]: {reply}")
                     speak_female(reply)
                 time.sleep(0.25)
                 continue
 
-            triggered, inline_cmd = extract_wake_word(heard)
+            triggered, inline_cmd, matched_alt = False, "", heard
+            for alt in alts:
+                t_ok, t_cmd = extract_wake_word(alt)
+                if t_ok:
+                    triggered, inline_cmd, matched_alt = True, t_cmd, alt
+                    break
             if not triggered:
                 continue
+            heard = matched_alt
 
             # Wake up into continuous multi-turn conversation mode!
             in_conversation = True
