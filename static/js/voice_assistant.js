@@ -510,6 +510,11 @@ const VoiceAssistant = {
       micBtn.classList.toggle("animate-pulse", newState === "listening");
     }
 
+    // Automatically duck online music/radio volume when Seri listens or speaks!
+    if (typeof OnlineAudio !== "undefined") {
+      OnlineAudio.setDucking(newState === "listening" || newState === "speaking");
+    }
+
     this.syncControlsUI();
   },
 

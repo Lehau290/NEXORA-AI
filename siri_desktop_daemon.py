@@ -274,6 +274,20 @@ def handle_command(command: str) -> str:
         ctypes.windll.user32.LockWorkStation()
         return ""
 
+    # 5.5 Online Live Radio & Music Streaming directly from Desktop Daemon
+    if re.search(r"(phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài)", p):
+        m = re.search(r"(?:phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài)\s*(.*)$", cmd, re.I)
+        q = (m.group(1) or "").strip() if m else ""
+        if re.search(r"(radio|đài|việt\s*nam|vov|rfi)", p):
+            webbrowser.open("https://nexora-ai-sprb.onrender.com/#/siri")
+            return "Dạ em đã mở hệ thống phát Radio trực tuyến trên NEXORA AI cho chủ nhân rồi ạ!"
+        if q:
+            target = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(q)
+            webbrowser.open(target)
+            return f"Dạ em đang mở nhạc trực tuyến {q} cho chủ nhân thưởng thức ạ!"
+        webbrowser.open("https://nexora-ai-sprb.onrender.com/#/siri")
+        return "Dạ em đã mở trình phát nhạc trực tuyến NEXORA AI cho chủ nhân ạ!"
+
     # 6. Open Apps / Websites directly on Windows
     if re.match(r"^(mở|vào|bật|khởi chạy)\s+", p):
         apps = [

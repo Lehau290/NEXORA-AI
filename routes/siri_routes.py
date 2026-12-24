@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import time
 import requests
@@ -298,3 +299,157 @@ def live_currency_rates():
         "rates_to_vnd": {"vnd": 1.0, "usd": 26000.0, "eur": 28000.0, "jpy": 170.0, "krw": 18.5, "cny": 3600.0, "gbp": 33000.0},
         "cached": False
     })
+
+
+# ============================================================
+# ONLINE AUDIO & LIVE RADIO STREAMING APIs (Zero API Key)
+# ============================================================
+RADIO_MIRRORS = [
+    "https://de1.api.radio-browser.info/json/stations/search",
+    "https://fi1.api.radio-browser.info/json/stations/search",
+    "https://at1.api.radio-browser.info/json/stations/search",
+]
+
+FALLBACK_STATIONS = [
+    {"id": "fb-rfi-vi", "name": "RFI Tiếng Việt (Live)", "url": "https://rfienvietnamien64k.ice.infomaniak.ch/rfienvietnamien-64.mp3", "tags": "vietnam,news", "codec": "MP3", "bitrate": 64, "country": "Vietnam", "category": "vietnam"},
+    {"id": "fb-tnt-vi", "name": "TNT Vietnamese Radio (Live)", "url": "https://cast4.servcast.net/proxy/longpham2/stream", "tags": "vietnam,music", "codec": "MP3", "bitrate": 64, "country": "Vietnam", "category": "vietnam"},
+    {"id": "fb-lofi-1", "name": "North LoFi FM (192kbps)", "url": "https://lofifm.ru/listen/north_lofi_fm/radio.mp3", "tags": "lofi,chill,study", "codec": "MP3", "bitrate": 192, "country": "Global", "category": "lofi"},
+    {"id": "fb-lofi-2", "name": "4YOU.fm Lofi & Chill (320kbps)", "url": "https://myradio24.org/2455", "tags": "lofi,chill", "codec": "MP3", "bitrate": 320, "country": "Global", "category": "lofi"},
+    {"id": "fb-lofi-3", "name": "Retro Lofi Chiptune Radio", "url": "https://a5.asurahosting.com:8150/radio.mp3", "tags": "lofi,retro", "codec": "MP3", "bitrate": 128, "country": "Global", "category": "lofi"},
+    {"id": "fb-pop-1", "name": "Radio Armisa Pop Hits", "url": "https://onair.armisa.it/listen/armisa/radio.mp3", "tags": "pop,hits", "codec": "MP3", "bitrate": 128, "country": "Global", "category": "pop"},
+    {"id": "fb-pop-2", "name": "EuroDance 90 Non-stop", "url": "https://stream-eurodance90.fr/radio/8000/128.mp3", "tags": "pop,dance", "codec": "MP3", "bitrate": 128, "country": "France", "category": "pop"},
+]
+
+CATEGORY_QUERY_MAP = {
+    "vietnam": {"countrycode": "VN"},
+    "lofi": {"tag": "lofi"},
+    "chill": {"tag": "chillout"},
+    "pop": {"tag": "pop"},
+    "piano": {"tag": "piano"},
+    "jazz": {"tag": "jazz"},
+    "kpop": {"tag": "kpop"},
+    "classical": {"tag": "classical"},
+    "news": {"tag": "news"},
+}
+
+
+@siri_bp.route("/audio/stations", methods=["GET"])
+def list_online_audio_stations():
+    """Fetch live, browser-compatible HTTPS online radio & music streams."""
+    category = (request.args.get("category") or "lofi").strip().lower()
+    query = (request.args.get("q") or "").strip()
+
+    params = {"limit": 18, "order": "votes", "reverse": "true", "hidebroken": "true"}
+    if query:
+        params["name"] = query
+    elif category in CATEGORY_QUERY_MAP:
+        params.update(CATEGORY_QUERY_MAP[category])
+    else:
+        params["tag"] = category
+
+    stations = []
+    for mirror in RADIO_MIRRORS:
+        try:
+            r = requests.get(mirror, params=params, headers={"User-Agent": "NexoraAI/2.5"}, timeout=6)
+            if r.status_code != 200:
+                continue
+            for item in r.json():
+                url = (item.get("url_resolved") or item.get("url") or "").strip()
+                codec = (item.get("codec") or "").upper()
+                # Strictly allow native HTML5 HTTPS streams (exclude HLS m3u8 / pls that fail on desktop Chrome <audio>)
+                if not url.startswith("https://"):
+                    continue
+                if any(ext in url.lower() for ext in (".m3u8", ".pls", ".asx", "playlist.m3u")):
+                    continue
+                if item.get("lastcheckok") != 1:
+                    continue
+                if codec and codec not in ("MP3", "AAC", "AAC+", "OGG", "OPUS", "UNKNOWN"):
+                    continue
+                stations.append({
+                    "id": item.get("stationuuid") or url,
+                    "name": (item.get("name") or "Live Stream").strip()[:60],
+                    "url": url,
+                    "favicon": item.get("favicon") or "",
+                    "tags": (item.get("tags") or category)[:60],
+                    "codec": codec or "MP3",
+                    "bitrate": item.get("bitrate") or 128,
+                    "country": item.get("country") or "Global",
+                    "category": category,
+                })
+                if len(stations) >= 10:
+                    break
+            if stations:
+                break
+        except Exception:
+            continue
+
+    # Merge reliable fallback stations if mirror returned few/none
+    if len(stations) < 3:
+        existing_urls = {s["url"] for s in stations}
+        for fb in FALLBACK_STATIONS:
+            if fb["url"] not in existing_urls and (not query or query.lower() in fb["name"].lower() or query.lower() in fb["tags"].lower()):
+                if category in ("vietnam", "lofi", "pop") and fb["category"] == category:
+                    stations.append(fb)
+        if not stations:
+            stations = FALLBACK_STATIONS[:6]
+
+    return jsonify({"success": True, "category": category, "query": query, "stations": stations, "count": len(stations)})
+
+
+@siri_bp.route("/audio/youtube", methods=["GET"])
+def search_youtube_audio():
+    """Search YouTube songs live to stream directly inside NEXORA Online Audio Player."""
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"success": False, "error": "Thiếu tên bài hát hoặc ca sĩ."}), 400
+
+    try:
+        r = requests.get(
+            "https://www.youtube.com/results",
+            params={"search_query": q},
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+            },
+            timeout=8,
+        )
+        html_str = r.text
+        # Extract videoId + title pairs cleanly from ytInitialData JSON embedded in YouTube HTML
+        pattern = re.compile(
+            r'"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]+)"\}\]',
+            re.DOTALL,
+        )
+        tracks = []
+        seen = set()
+        for vid, raw_title in pattern.findall(html_str):
+            if vid in seen:
+                continue
+            seen.add(vid)
+            try:
+                title = json.loads(f'"{raw_title}"')
+            except Exception:
+                title = raw_title
+            tracks.append({
+                "videoId": vid,
+                "title": title[:90],
+                "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&rel=0",
+                "watchUrl": f"https://www.youtube.com/watch?v={vid}",
+            })
+            if len(tracks) >= 6:
+                break
+
+        # Simple regex fallback if YouTube slightly changed JSON layout
+        if not tracks:
+            for vid in list(dict.fromkeys(re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html_str)))[:5]:
+                tracks.append({
+                    "videoId": vid,
+                    "title": f"{q} (YouTube)",
+                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                    "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&rel=0",
+                    "watchUrl": f"https://www.youtube.com/watch?v={vid}",
+                })
+
+        return jsonify({"success": True, "query": q, "tracks": tracks, "count": len(tracks)})
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Không tìm được bài hát trực tuyến: {str(e)}"}), 502

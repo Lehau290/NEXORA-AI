@@ -745,64 +745,118 @@ const SiriSkills = {
       if (smartRes) return smartRes;
     }
 
-    // === 6. ENTERTAINMENT (MUSIC, PAUSE/RESUME/NEXT/PREV, PODCAST) ===
-    if (/(tạm\s+dừng\s+nhạc|dừng\s+nhạc|tắt\s+nhạc|pause\s+music|stop\s+music)/i.test(p)) {
+    // === 6. ENTERTAINMENT (ONLINE LIVE RADIO, YOUTUBE STREAMING, DIRECT AUDIO URL, PODCAST) ===
+    if (/(tạm\s+dừng\s+(?:nhạc|radio|phát)|dừng\s+(?:nhạc|radio|phát)|tắt\s+(?:nhạc|radio|âm\s+thanh)|pause\s+music|stop\s+music)/i.test(p)) {
       this.pauseMusic();
-      return { handled: true, replyText: "⏸️ Đã tạm dừng phát nhạc." };
+      if (typeof OnlineAudio !== "undefined") OnlineAudio.pause();
+      return { handled: true, replyText: "⏸️ Dạ em đã tạm dừng phát âm thanh trực tuyến rồi ạ." };
     }
-    if (/(tiếp\s+tục\s+(?:phát\s+)?nhạc|bật\s+lại\s+nhạc|resume\s+music)/i.test(p)) {
+    if (/(tiếp\s+tục\s+(?:phát|nhạc|radio)|bật\s+lại\s+(?:nhạc|radio)|resume\s+music)/i.test(p)) {
+      if (typeof OnlineAudio !== "undefined" && OnlineAudio.mode !== "idle") {
+        OnlineAudio.togglePlayPause();
+        return { handled: true, replyText: `▶️ Đang tiếp tục phát **${OnlineAudio.currentMeta.title}** ạ.` };
+      }
       this.playMusic();
       const tr = this.musicState.playlist[this.musicState.trackIndex];
       return { handled: true, replyText: `▶️ Đang tiếp tục phát **${tr.title}** — ${tr.artist}.` };
     }
-    if (/(chuyển\s+bài|bài\s+tiếp\s+theo|next\s+song|qua\s+bài)/i.test(p)) {
+    if (/(chuyển\s+(?:bài|kênh)|(?:bài|kênh)\s+tiếp\s+theo|next\s+song|qua\s+(?:bài|kênh))/i.test(p)) {
+      if (typeof OnlineAudio !== "undefined" && OnlineAudio.mode !== "idle") {
+        const nxt = OnlineAudio.next();
+        return { handled: true, replyText: `⏭️ Đã chuyển sang **${nxt?.name || nxt?.title || OnlineAudio.currentMeta.title}** ạ!` };
+      }
       const tr = this.nextTrack();
       return { handled: true, replyText: `⏭️ Đã chuyển sang bài: **${tr.title}** — ${tr.artist}.` };
     }
-    if (/(bài\s+trước|lùi\s+bài|previous\s+song)/i.test(p)) {
+    if (/(?:bài|kênh)\s+trước|lùi\s+(?:bài|kênh)|previous\s+song/i.test(p)) {
+      if (typeof OnlineAudio !== "undefined" && OnlineAudio.mode !== "idle") {
+        const prv = OnlineAudio.prev();
+        return { handled: true, replyText: `⏮️ Đã quay lại **${prv?.name || prv?.title || OnlineAudio.currentMeta.title}** ạ!` };
+      }
       const tr = this.prevTrack();
       return { handled: true, replyText: `⏮️ Đã quay lại bài: **${tr.title}** — ${tr.artist}.` };
     }
-    if (/(phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|play\s+music|podcast)/i.test(p)) {
+
+    // Play Online Radio / Live Music Stream / Specific Song on YouTube / Direct Audio URL
+    if (/(phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|nghe\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài|nghe\s+đài|phát\s+âm\s+thanh|play\s+music|podcast)/i.test(p)) {
+      // Check direct stream URL
+      const urlM = text.match(/https?:\/\/\S+/i);
+      if (urlM && typeof OnlineAudio !== "undefined") {
+        OnlineAudio.playDirectUrl(urlM[0], "Luồng âm thanh trực tuyến");
+        return { handled: true, replyText: `🔊 Dạ em đang phát trực tuyến đường dẫn âm thanh cho chủ nhân rồi ạ!` };
+      }
+
       const isPodcast = p.includes("podcast");
-      const songM = text.match(/(?:phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|play\s+music|mở\s+podcast|nghe\s+podcast|phát\s+podcast)\s*(.*)$/i);
+      const songM = text.match(/(?:phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|nghe\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài|nghe\s+đài|phát\s+âm\s+thanh|play\s+music|mở\s+podcast|nghe\s+podcast|phát\s+podcast)\s*(.*)$/i);
       const q = (songM?.[1] || "").replace(/^(trên\s+(?:apple\s+music|youtube|spotify))?\s*/i, "").trim();
       const useApple = p.includes("apple music");
       const useSpotify = p.includes("spotify");
 
-      if (isPodcast) {
-        const podUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent("podcast " + (q || "công nghệ AI"))}`;
-        window.open(podUrl, "_blank", "noopener");
-        return {
-          handled: true,
-          replyText: `🎙️ Đã mở Podcast chủ đề **"${q || "Công nghệ & AI"}"** cho bạn thưởng thức!`,
-          cardHtml: this._actionLinkCard("🎙️ Podcast", q || "Công nghệ & AI", podUrl, "Nghe Podcast ngay")
-        };
+      // Online Live Radio by Category (Vietnam / Lofi / Pop / Piano / Jazz / K-Pop / Chill)
+      if (typeof OnlineAudio !== "undefined") {
+        const isRadioReq = /(radio|đài|vov|rfi|trực\s+tuyến)/i.test(p);
+        const catMap = [
+          { rx: /(việt\s*nam|tiếng\s+việt|vov|rfi|tin\s+tức)/i, cat: "vietnam", label: "Radio Việt Nam trực tuyến" },
+          { rx: /(lofi|lo-fi|học\s+bài|tập\s+trung)/i, cat: "lofi", label: "Nhạc Lofi Chill 24/7" },
+          { rx: /(piano|dương\s+cầm|nhẹ\s+nhàng)/i, cat: "piano", label: "Nhạc Piano thư giãn" },
+          { rx: /(jazz)/i, cat: "jazz", label: "Nhạc Jazz trực tuyến" },
+          { rx: /(k-?pop|hàn\s+quốc)/i, cat: "kpop", label: "Nhạc K-Pop trực tuyến" },
+          { rx: /(pop|sôi\s+động|hits)/i, cat: "pop", label: "Nhạc Pop Hits trực tuyến" },
+          { rx: /(chill|thư\s+giãn|ngủ)/i, cat: "chill", label: "Nhạc Chillout 24/7" }
+        ];
+        const matchedCat = catMap.find(c => c.rx.test(p));
+
+        if (isRadioReq || matchedCat || !q) {
+          const chosen = matchedCat || { cat: isRadioReq ? "vietnam" : "lofi", label: isRadioReq ? "Radio Việt Nam trực tuyến" : "Nhạc Lofi trực tuyến 24/7" };
+          const st = await OnlineAudio.playCategoryVoice(chosen.cat);
+          this.recordUsage(chosen.label, `Phát ${chosen.label}`);
+          if (st) {
+            return {
+              handled: true,
+              replyText: `📻 Dạ em đang phát trực tuyến **${st.name}** (${chosen.label}) ngay trên thanh phát nhạc bên dưới ạ!`,
+              cardHtml: `
+                <div class="mt-2 flex flex-wrap gap-2">
+                  <button type="button" onclick="OnlineAudio.pause()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">⏸️ Tạm dừng</button>
+                  <button type="button" onclick="OnlineAudio.next()" class="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 text-cyan-200 text-xs font-semibold">⏭️ Đổi kênh khác</button>
+                  <button type="button" onclick="window.location.hash='#/siri'" class="px-3 py-1.5 rounded-xl bg-[#7C5CFC]/20 hover:bg-[#7C5CFC]/40 border border-[#7C5CFC]/40 text-violet-200 text-xs font-semibold">📻 Mở Kho Radio</button>
+                </div>
+              `
+            };
+          }
+        }
+
+        // Specific song / artist / podcast -> search YouTube live & stream right inside the dock!
+        const searchTerm = isPodcast ? `podcast ${q || "công nghệ AI tiếng Việt"}` : q;
+        if (!useApple && !useSpotify) {
+          const track = await OnlineAudio.playSongByVoice(searchTerm);
+          if (track) {
+            this.recordUsage("Phát trực tuyến", `Phát bài ${q.slice(0, 18)}`);
+            return {
+              handled: true,
+              replyText: `🎵 Dạ em đang phát trực tuyến **${track.title}** ngay trên giao diện NEXORA AI cho chủ nhân ạ!`,
+              cardHtml: `
+                <div class="mt-2 flex flex-wrap gap-2">
+                  <button type="button" onclick="OnlineAudio.pause()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">⏸️ Dừng phát</button>
+                  <button type="button" onclick="OnlineAudio.next()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">⏭️ Bài tiếp theo</button>
+                  <a href="${escapeHtml(track.watchUrl)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-400/30 text-red-200 text-xs font-semibold">▶️ Mở trên YouTube</a>
+                </div>
+              `
+            };
+          }
+        }
       }
 
-      this.playMusic(q);
-      const tr = this.musicState.playlist[this.musicState.trackIndex];
-      const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q || tr.title)}`;
-      const amUrl = `https://music.apple.com/search?term=${encodeURIComponent(q || tr.title)}`;
-      const spUrl = `https://open.spotify.com/search/${encodeURIComponent(q || tr.title)}`;
+      const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q || "nhạc lofi chill")}`;
+      const amUrl = `https://music.apple.com/search?term=${encodeURIComponent(q || "lofi")}`;
+      const spUrl = `https://open.spotify.com/search/${encodeURIComponent(q || "lofi")}`;
       if (useApple) window.open(amUrl, "_blank", "noopener");
       else if (useSpotify) window.open(spUrl, "_blank", "noopener");
-      else if (q && !/(lofi|nhẹ|tập trung|piano|ambient)/i.test(q)) {
-        window.open(ytUrl, "_blank", "noopener");
-      }
+      else window.open(ytUrl, "_blank", "noopener");
 
-      this.recordUsage("Phát nhạc", q ? `Phát nhạc ${q.slice(0, 18)}` : "Phát nhạc Lofi");
       return {
         handled: true,
-        replyText: `🎵 Đang phát nhạc **${q || tr.title}**! Bạn có thể nói *"Tạm dừng nhạc"* hoặc *"Chuyển bài"* bất kỳ lúc nào.`,
-        cardHtml: `
-          <div class="mt-2 flex flex-wrap gap-2">
-            <button type="button" onclick="SiriSkills.pauseMusic()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">⏸️ Tạm dừng</button>
-            <button type="button" onclick="SiriSkills.nextTrack()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">⏭️ Chuyển bài</button>
-            <a href="${amUrl}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/30 text-rose-200 text-xs font-semibold">🍎 Apple Music</a>
-            <a href="${ytUrl}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-400/30 text-red-200 text-xs font-semibold">▶️ YouTube</a>
-          </div>
-        `
+        replyText: `🎵 Đã mở nhạc **${q || "trực tuyến"}** cho chủ nhân rồi ạ!`,
+        cardHtml: this._actionLinkCard("🎵 Nghe nhạc trực tuyến", q || "Nhạc trực tuyến", useApple ? amUrl : (useSpotify ? spUrl : ytUrl), "Mở ngay")
       };
     }
 
@@ -831,6 +885,7 @@ const SiriSkills = {
   setVolume(val) {
     this.volume = Math.max(0, Math.min(1, val));
     this.updateSetting("volume", this.volume);
+    if (typeof OnlineAudio !== "undefined") OnlineAudio.setVolume(this.volume);
     if (this.musicState.gainNode && this.musicState.audioCtx) {
       this.musicState.gainNode.gain.setValueAtTime(this.volume * 0.14, this.musicState.audioCtx.currentTime);
     }
@@ -1636,14 +1691,10 @@ const SiriSkills = {
       `).join("");
     }
 
-    // 6. Music Player Status
-    const musEl = document.getElementById("siri-hub-music-status");
-    if (musEl) {
-      const tr = this.musicState.playlist[this.musicState.trackIndex];
-      musEl.innerHTML = `
-        <div class="text-xs font-bold text-white">${this.musicState.playing ? "🎵 Đang phát:" : "⏸️ Tạm dừng:"} ${escapeHtml(tr.title)}</div>
-        <div class="text-[11px] text-cyan-300">${escapeHtml(tr.artist)} • Âm lượng ${Math.round(this.volume * 100)}%</div>
-      `;
+    // 6. Online Audio Streaming & Music Player Status
+    if (typeof OnlineAudio !== "undefined") {
+      OnlineAudio.renderHubStatus();
+      OnlineAudio.renderStationsList();
     }
 
     // 7. Advanced Settings Checkboxes

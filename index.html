@@ -1476,32 +1476,69 @@
             </div>
           </div>
 
-          <!-- 6. Entertainment / Music Player -->
+          <!-- 6. Entertainment / Online Audio Streaming Player -->
           <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 flex flex-col justify-between gap-4">
             <div>
-              <h3 class="text-sm font-bold text-white mb-3 flex items-center gap-2">
-                <span>🎵</span>
-                <span>6. Giải Trí & Âm Nhạc</span>
-              </h3>
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                  <span>📻</span>
+                  <span>6. Phát Âm Thanh Trực Tuyến</span>
+                </h3>
+                <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-400/30 font-bold">LIVE STREAM</span>
+              </div>
               <div id="siri-hub-music-status" class="p-3.5 rounded-2xl bg-slate-900/80 border border-white/10 mb-3">
-                <div class="text-xs font-bold text-white">⏸️ Sẵn sàng phát nhạc</div>
-                <div class="text-[11px] text-cyan-300">NEXORA Studio</div>
+                <div class="text-xs font-bold text-white">⏸️ Sẵn sàng phát trực tuyến</div>
+                <div class="text-[11px] text-cyan-300">Radio VN • Lofi 24/7 • YouTube Stream</div>
               </div>
               <div class="flex items-center justify-center gap-2 mb-3">
-                <button type="button" onclick="SiriSkills.prevTrack()" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-bold">⏮️</button>
-                <button type="button" onclick="SiriSkills.musicState.playing ? SiriSkills.pauseMusic() : SiriSkills.playMusic()" class="px-5 py-2 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold">⏯️ Phát / Dừng</button>
-                <button type="button" onclick="SiriSkills.nextTrack()" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-bold">⏭️</button>
+                <button type="button" onclick="OnlineAudio.prev()" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-bold" title="Kênh/bài trước">⏮️</button>
+                <button type="button" onclick="OnlineAudio.togglePlayPause()" class="px-5 py-2 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold">⏯️ Phát / Dừng</button>
+                <button type="button" onclick="OnlineAudio.next()" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-bold" title="Kênh/bài tiếp theo">⏭️</button>
               </div>
               <div class="flex items-center gap-2 text-xs text-slate-400">
                 <span>🔊</span>
-                <input type="range" min="0" max="100" value="90" oninput="SiriSkills.setVolume(this.value/100)" class="flex-1 accent-[#22D3EE]">
+                <input type="range" min="0" max="100" value="85" oninput="SiriSkills.setVolume(this.value/100)" class="flex-1 accent-[#22D3EE]">
               </div>
             </div>
             <div class="flex flex-wrap gap-2 pt-3 border-t border-white/5">
-              <a href="https://music.apple.com" target="_blank" rel="noopener" class="flex-1 text-center py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200 text-[11px] font-bold">🍎 Apple Music</a>
-              <a href="https://open.spotify.com" target="_blank" rel="noopener" class="flex-1 text-center py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 text-[11px] font-bold">🎧 Spotify</a>
+              <button type="button" onclick="OnlineAudio.playCategoryVoice('vietnam')" class="flex-1 text-center py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/30 text-cyan-200 text-[11px] font-bold">🇻🇳 Radio VN</button>
+              <button type="button" onclick="OnlineAudio.playCategoryVoice('lofi')" class="flex-1 text-center py-2 rounded-xl bg-[#7C5CFC]/20 hover:bg-[#7C5CFC]/35 border border-[#7C5CFC]/40 text-violet-200 text-[11px] font-bold">🎧 Lofi 24/7</button>
             </div>
           </div>
+        </div>
+
+        <!-- Dedicated Live Online Audio & Radio Streaming Hub -->
+        <div class="p-6 rounded-3xl bg-[#151923] border border-[#22D3EE]/25 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                <span>📡</span>
+                <span>Hệ Thống Phát Âm Thanh & Radio Trực Tuyến (Live Streaming)</span>
+              </h3>
+              <p class="text-[11px] text-slate-400 mt-0.5">Phát Radio Việt Nam, nhạc Lofi/Piano/Jazz/K-Pop 24/7, tìm bài hát YouTube hoặc dán link MP3/Stream trực tiếp — tự động nhỏ tiếng khi Seri nói chuyện.</p>
+            </div>
+            <div class="flex gap-2 w-full sm:w-auto">
+              <input id="online-audio-search-input" type="text" onkeydown="if(event.key==='Enter') OnlineAudio.searchStationsOrSongs()" placeholder="Tìm bài hát, kênh radio hoặc dán link https://...mp3" class="flex-1 sm:w-72 px-3.5 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white focus:outline-none focus:border-[#22D3EE]">
+              <button type="button" onclick="OnlineAudio.searchStationsOrSongs()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold whitespace-nowrap">🔍 Tìm / Phát</button>
+            </div>
+          </div>
+
+          <!-- Category Filter Pills -->
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-cat="vietnam" onclick="OnlineAudio.loadCategory('vietnam')" class="online-audio-cat-btn px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition-all">🇻🇳 Radio Việt Nam</button>
+            <button type="button" data-cat="lofi" onclick="OnlineAudio.loadCategory('lofi')" class="online-audio-cat-btn px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] border border-white/10 text-xs font-semibold text-white transition-all">🎧 Lofi Chill 24/7</button>
+            <button type="button" data-cat="pop" onclick="OnlineAudio.loadCategory('pop')" class="online-audio-cat-btn px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition-all">🔥 Pop / Hits</button>
+            <button type="button" data-cat="piano" onclick="OnlineAudio.loadCategory('piano')" class="online-audio-cat-btn px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition-all">🎹 Piano Thư Giãn</button>
+            <button type="button" data-cat="jazz" onclick="OnlineAudio.loadCategory('jazz')" class="online-audio-cat-btn px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition-all">🎷 Jazz</button>
+            <button type="button" data-cat="kpop" onclick="OnlineAudio.loadCategory('kpop')" class="online-audio-cat-btn px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition-all">🎤 K-Pop</button>
+            <button type="button" data-cat="chill" onclick="OnlineAudio.loadCategory('chill')" class="online-audio-cat-btn px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-xs font-semibold text-slate-300 hover:text-white transition-all">🧘 Chillout</button>
+          </div>
+
+          <!-- YouTube Live Search Results -->
+          <div id="online-audio-youtube-results" class="hidden p-3.5 rounded-2xl bg-slate-950/70 border border-pink-400/25"></div>
+
+          <!-- Live Radio Stations Grid -->
+          <div id="online-audio-stations-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
         </div>
 
         <!-- Row 2: Time Management + Phone/Contacts -->
@@ -1935,9 +1972,42 @@
     </div>
   </div>
 
+  <!-- Persistent Floating Online Audio & Radio Streaming Dock -->
+  <div id="nexora-audio-dock" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-[85] flex-col gap-2 w-[92vw] max-w-lg px-4 py-2.5 rounded-2xl bg-[#0E1320]/95 backdrop-blur-2xl border border-[#22D3EE]/40 shadow-[0_12px_45px_rgba(0,0,0,0.65)]">
+    <!-- Optional embedded YouTube mini-video player when playing YouTube song -->
+    <div id="nexora-audio-yt-wrap" class="hidden w-full rounded-xl overflow-hidden bg-black aspect-video max-h-44 border border-white/10">
+      <iframe id="nexora-audio-yt-iframe" class="w-full h-full" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+    </div>
+    <div class="flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0 flex-1">
+        <div id="nexora-dock-eq" class="flex items-end gap-0.5 h-5 flex-shrink-0">
+          <span class="siri-wave-bar !w-1"></span>
+          <span class="siri-wave-bar !w-1"></span>
+          <span class="siri-wave-bar !w-1"></span>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span id="nexora-dock-badge" class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-mono font-bold flex-shrink-0">LIVE</span>
+            <span id="nexora-dock-title" class="text-xs font-bold text-white truncate">Đang phát...</span>
+          </div>
+          <div id="nexora-dock-subtitle" class="text-[10px] text-cyan-300 truncate">NEXORA Online Audio</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 flex-shrink-0">
+        <button type="button" onclick="OnlineAudio.prev()" class="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-white" title="Trước">⏮️</button>
+        <button type="button" id="nexora-dock-play-btn" onclick="OnlineAudio.togglePlayPause()" class="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-xs text-white font-bold" title="Phát / Tạm dừng">⏸️</button>
+        <button type="button" onclick="OnlineAudio.next()" class="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-white" title="Tiếp">⏭️</button>
+        <input id="nexora-dock-volume" type="range" min="0" max="100" value="85" oninput="SiriSkills.setVolume(this.value/100)" class="hidden sm:block w-16 accent-[#22D3EE]" title="Âm lượng">
+        <button type="button" onclick="OnlineAudio.stopAndHideDock()" class="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-xs font-bold" title="Đóng trình phát">✕</button>
+      </div>
+    </div>
+  </div>
+  <audio id="nexora-global-audio" preload="none" class="hidden"></audio>
+
   <!-- Scripts -->
   <script src="static/js/api.js"></script>
   <script src="static/js/chat.js"></script>
+  <script src="static/js/audio_stream.js"></script>
   <script src="static/js/siri_skills.js"></script>
   <script src="static/js/voice_assistant.js"></script>
   <script src="static/js/agents.js"></script>
