@@ -35,7 +35,7 @@ import speech_recognition as sr
 from config import Config
 from ai_service import get_ai_provider
 from web_search_service import WebSearchService
-from routes.siri_routes import _synthesize_google_female_tts, WMO_WEATHER_VI, CITY_ALIASES
+from routes.siri_routes import _synthesize_google_female_tts, WMO_WEATHER_VI, CITY_ALIASES, fetch_youtube_videos
 
 LOG_FILE = BASE_DIR / "siri_daemon.log"
 CACHE_DIR = Path(tempfile.gettempdir()) / "nexora_siri_audio"
@@ -231,14 +231,50 @@ CONVERSATION_HISTORY = []
 MAX_HISTORY_MESSAGES = 12
 
 
-def handle_command(command: str) -> str:
+POLITE_PREFIX_RE = re.compile(
+    r"^(?:(?:bây\s+giờ|hiện\s+tại|hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi|seri\s+ơi|siri\s+ơi|làm\s+ơn|thử|bạn\s+hãy|vui\s+lòng)\s+)+",
+    re.I,
+)
+
+
+def _clean_media_query(raw_query: str) -> str:
+    q = (raw_query or "").strip()
+    q = re.sub(r"^(?:trực\s+tiếp|lên|ngay|giúp\s+tôi|cho\s+tôi|trên\s+youtube|youtube|về)\s+", "", q, flags=re.I)
+    q = re.sub(r"\s+(?:cho\s+tôi|giúp\s+tôi|trên\s+youtube|nhé|nha|đi|ngay|nào)$", "", q, flags=re.I)
+    return q.strip(" ,.:;!?-")
+
+
+def open_youtube_video_directly(query: str, opener=None) -> tuple[bool, str, str]:
+    """Find top YouTube video and open its direct watch URL so video plays immediately."""
+    open_fn = opener or webbrowser.open
+    clean_q = _clean_media_query(query) or "nhạc thư giãn"
+    try:
+        tracks = fetch_youtube_videos(clean_q, limit=5)
+        if tracks:
+            top = tracks[0]
+            open_fn(top["watchUrl"])
+            log(f"[YouTube Direct Play] {top['title']} -> {top['watchUrl']}")
+            return True, top["title"], top["watchUrl"]
+    except Exception as e:
+        log(f"YouTube direct fetch warning: {e}")
+
+    fallback_url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(clean_q)
+    open_fn(fallback_url)
+    return False, clean_q, fallback_url
+
+
+def handle_command(command: str, opener=None) -> str:
+    open_fn = opener or webbrowser.open
     cmd = (command or "").strip()
-    p = cmd.lower()
     if not cmd:
         return GREETING_TEXT
 
     if STANDALONE_WAKE.match(cmd):
         return GREETING_TEXT
+
+    # Strip conversational polite prefixes ("bây giờ hãy ...", "giúp tôi ...") for reliable command matching
+    norm_cmd = POLITE_PREFIX_RE.sub("", cmd).strip() or cmd
+    p = norm_cmd.lower()
 
     # 1. Stop daemon command
     if any(k in p for k in ("tắt trợ lý ngầm", "dừng chạy ngầm", "tắt hẳn siri")):
@@ -253,7 +289,7 @@ def handle_command(command: str) -> str:
 
     # 3. Live Weather
     if re.search(r"(thời tiết|trời có mưa|nhiệt độ ngoài trời)", p):
-        m = re.search(r"(?:ở|tại)\s+([a-zA-ZÀ-ỹ0-9.\s]+?)(?:\s+(?:hôm nay|bây giờ|thế nào|không|\?)|$)", cmd, re.I)
+        m = re.search(r"(?:ở|tại)\s+([a-zA-ZÀ-ỹ0-9.\s]+?)(?:\s+(?:hôm nay|bây giờ|thế nào|không|\?)|$)", norm_cmd, re.I)
         city = m.group(1).strip() if m else "TP.HCM"
         return fetch_weather_text(city)
 
@@ -274,25 +310,56 @@ def handle_command(command: str) -> str:
         ctypes.windll.user32.LockWorkStation()
         return ""
 
-    # 5.5 Online Live Radio & Music Streaming directly from Desktop Daemon
-    if re.search(r"(phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài)", p):
-        m = re.search(r"(?:phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài)\s*(.*)$", cmd, re.I)
-        q = (m.group(1) or "").strip() if m else ""
-        if re.search(r"(radio|đài|việt\s*nam|vov|rfi)", p):
-            webbrowser.open("https://nexora-ai-sprb.onrender.com/#/siri")
+    # 5.5 Online Live Radio, YouTube Video, Song & Karaoke Streaming directly from Desktop Daemon
+    # Catches: "Mở bài Tìm Em", "video bài Tìm Em", "karaoke bài Tìm Em", "phát trực tiếp bài Tìm Em",
+    #          "YouTube bằng Mở bài Tìm Em", "phát video ...", "xem video ...", "bật nhạc ..."
+    media_trigger = re.search(
+        r"(?:phát\s+trực\s+tiếp|phát\s+video|xem\s+video|mở\s+video|bật\s+video|^video\b|"
+        r"karaoke|phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|bật\s+nhạc|"
+        r"phát\s+bài(?:\s+hát)?|mở\s+bài(?:\s+hát)?|nghe\s+bài(?:\s+hát)?|bật\s+bài(?:\s+hát)?|tìm\s+bài(?:\s+hát)?|"
+        r"phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài)",
+        p,
+    )
+    if media_trigger:
+        if re.search(r"(radio|đài|vov|rfi)", p):
+            open_fn("http://localhost:5000/#/siri")
             return "Dạ em đã mở hệ thống phát Radio trực tuyến trên NEXORA AI cho chủ nhân rồi ạ!"
+
+        if "karaoke" in p:
+            q = norm_cmd
+        else:
+            q = norm_cmd[media_trigger.end():].strip()
+            # Handle phrasing like "YouTube bằng Mở bài Tìm Em" -> keep song title cleanly
+            if not q:
+                q = norm_cmd
+
+        q = _clean_media_query(q)
         if q:
-            target = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(q)
-            webbrowser.open(target)
-            return f"Dạ em đang mở nhạc trực tuyến {q} cho chủ nhân thưởng thức ạ!"
-        webbrowser.open("https://nexora-ai-sprb.onrender.com/#/siri")
+            found_direct, title, _ = open_youtube_video_directly(q, opener=open_fn)
+            if found_direct:
+                return f"Dạ em đã mở phát trực tiếp video {title} trên YouTube cho chủ nhân xem rồi ạ!"
+            return f"Dạ em đã mở tìm kiếm YouTube cho {title} rồi ạ!"
+
+        open_fn("http://localhost:5000/#/siri")
         return "Dạ em đã mở trình phát nhạc trực tuyến NEXORA AI cho chủ nhân ạ!"
+
+    # 5.6 Standalone "YouTube" or "YouTube <video/song>" (even without saying "mở")
+    yt_direct_m = re.match(r"^(?:youtube|du\s*túp|yêu\s*túp)(?:\s+(?:bằng|mở|phát|xem|tìm|bài)?\s*(.+))?$", norm_cmd, re.I)
+    if yt_direct_m:
+        yt_q = _clean_media_query(yt_direct_m.group(1) or "")
+        if yt_q:
+            found_direct, title, _ = open_youtube_video_directly(yt_q, opener=open_fn)
+            if found_direct:
+                return f"Dạ em đã mở phát trực tiếp video {title} trên YouTube cho chủ nhân rồi ạ!"
+            return f"Dạ em đã mở YouTube tìm {title} cho chủ nhân ạ!"
+        open_fn("https://www.youtube.com")
+        return "Dạ em đã mở YouTube cho chủ nhân rồi ạ."
 
     # 6. Open Apps / Websites directly on Windows
     if re.match(r"^(mở|vào|bật|khởi chạy)\s+", p):
         apps = [
-            (["nexora", "web ai", "trang web"], "NEXORA AI", "https://nexora-ai-sprb.onrender.com", None),
-            (["youtube", "du túp"], "YouTube", "https://www.youtube.com", "https://www.youtube.com/results?search_query="),
+            (["nexora", "web ai", "trang web"], "NEXORA AI", "http://localhost:5000", None),
+            (["youtube", "du túp", "yêu túp"], "YouTube", "https://www.youtube.com", "youtube_direct"),
             (["facebook", "fb"], "Facebook", "https://www.facebook.com", None),
             (["zalo"], "Zalo", "https://chat.zalo.me", None),
             (["tiktok"], "TikTok", "https://www.tiktok.com", None),
@@ -307,11 +374,17 @@ def handle_command(command: str) -> str:
                 if url == "calc.exe":
                     os.system("start calc.exe")
                     return "Dạ em đã mở ứng dụng Máy tính cho chủ nhân ạ."
+                if search_url == "youtube_direct":
+                    sm = re.search(r"(?:tìm|nghe|xem|phát|mở\s+bài|bài)\s+(.+)$", norm_cmd, re.I)
+                    if sm:
+                        found_direct, title, _ = open_youtube_video_directly(sm.group(1), opener=open_fn)
+                        if found_direct:
+                            return f"Dạ em đã mở phát trực tiếp video {title} trên YouTube cho chủ nhân rồi ạ!"
                 target = url
-                sm = re.search(r"(?:tìm|nghe|xem|phát)\s+(.+)$", cmd, re.I)
-                if sm and search_url:
+                sm = re.search(r"(?:tìm|nghe|xem|phát)\s+(.+)$", norm_cmd, re.I)
+                if sm and search_url and search_url != "youtube_direct":
                     target = search_url + urllib.parse.quote(sm.group(1).strip())
-                webbrowser.open(target)
+                open_fn(target)
                 return f"Dạ em đã mở {name} cho chủ nhân rồi ạ."
 
     # 7. Real-time Google/Web Search + Google Gemini direct concise answer
@@ -326,7 +399,9 @@ def handle_command(command: str) -> str:
         "Bạn là Seri — trợ lý giọng nói nữ siêu đáng yêu, lễ phép của nền tảng NEXORA AI. "
         "Hãy xưng 'em', gọi người dùng là 'chủ nhân'. "
         "Trả lời THẲNG VÀO CÂU HỎI, cực kỳ ngắn gọn (2 đến 4 câu súc tích), dễ nghe khi đọc thành tiếng, "
-        "KHÔNG dùng tiêu đề dài dòng hay ký hiệu markdown."
+        "KHÔNG dùng tiêu đề dài dòng hay ký hiệu markdown. "
+        "QUY TẮC TRUNG THỰC TUYỆT ĐỐI: KHÔNG BAO GIỜ bịa hoặc nói dối rằng em 'đang phát nhạc/video' hay 'đã mở ứng dụng' "
+        "khi câu hỏi không đi qua trình điều khiển hệ thống; nếu chủ nhân muốn mở video/bài hát, hãy hướng dẫn chủ nhân nói rõ 'Mở video [tên bài]' hoặc 'Mở bài [tên bài]'."
     )
     if web_ctx:
         sys_prompt += "\n\n" + web_ctx
@@ -442,17 +517,23 @@ def main():
     speak_female("Dạ, trợ lý Seri chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Seri hoặc Seri để trò chuyện liên tục bất cứ lúc nào nhé!")
 
     in_conversation = False
+    conv_last_activity = 0.0
 
     while True:
         try:
-            # In continuous conversation mode, listen up to 18s without needing wake word!
+            # In continuous conversation mode, keep listening for up to 18s (ignoring stray ambient noise clicks)
             if in_conversation:
-                heard = listener.listen_once(wait_timeout=18.0, max_phrase_sec=10.0, silence_stop_sec=1.2)
-                if not heard:
+                remaining = 18.0 - (time.time() - conv_last_activity)
+                if remaining <= 0.5:
                     log("[Kết thúc phiên hội thoại liên tục do im lặng 18s -> quay về chế độ chờ Hey Seri]")
                     in_conversation = False
                     continue
 
+                heard = listener.listen_once(wait_timeout=min(remaining, 8.0), max_phrase_sec=10.0, silence_stop_sec=1.2)
+                if not heard:
+                    continue
+
+                conv_last_activity = time.time()
                 log(f"[Hội thoại liên tục - Chủ nhân]: {heard}")
 
                 # Check if user wants to pause/end continuous conversation
@@ -466,6 +547,7 @@ def main():
                 if STANDALONE_WAKE.match(heard):
                     play_chime(523, 784)
                     speak_female(GREETING_TEXT, use_cached_greeting=True)
+                    conv_last_activity = time.time()
                     continue
 
                 # Strip wake word prefix if user accidentally repeated it
@@ -477,6 +559,12 @@ def main():
                 if reply:
                     log(f"[Seri trả lời]: {reply}")
                     speak_female(reply)
+                    # If we just launched a YouTube video/song, return to standby so video audio doesn't trigger mic!
+                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower():
+                        log("[Đã mở video/nhạc -> về chế độ chờ Hey Seri để không bị lẫn tiếng loa]")
+                        in_conversation = False
+                        continue
+                conv_last_activity = time.time()
                 time.sleep(0.25)
                 continue
 
@@ -492,6 +580,7 @@ def main():
 
             # Wake up into continuous multi-turn conversation mode!
             in_conversation = True
+            conv_last_activity = time.time()
             if inline_cmd:
                 log(f"[Lệnh 1 hơi -> vào hội thoại liên tục]: {inline_cmd}")
                 play_chime(659, 880)
@@ -499,11 +588,16 @@ def main():
                 if reply:
                     log(f"[Seri trả lời]: {reply}")
                     speak_female(reply)
+                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower():
+                        in_conversation = False
+                        continue
+                conv_last_activity = time.time()
                 time.sleep(0.25)
             else:
                 log(f"[Đánh thức -> vào hội thoại liên tục]: {heard} -> {GREETING_TEXT}")
                 play_chime(523, 784)
                 speak_female(GREETING_TEXT, use_cached_greeting=True)
+                conv_last_activity = time.time()
                 time.sleep(0.25)
         except KeyboardInterrupt:
             log("Đã dừng NEXORA Siri Background Daemon.")

@@ -911,10 +911,19 @@ const VoiceAssistant = {
               if (lastBubble) lastBubble.insertAdjacentHTML("beforeend", skillRes.cardHtml);
             }
           }
+          const finishSkill = () => {
+            if (skillRes.pauseFollowUp) {
+              // Video / music started playing -> close overlay so user enjoys full-volume video without mic echo!
+              this.closeOverlay();
+              if (typeof OnlineAudio !== "undefined") OnlineAudio.setDucking(false);
+            } else {
+              this.afterReplyComplete();
+            }
+          };
           if (skillRes.replyText && this.autoSpeak) {
-            this.speakResponse(skillRes.replyText, () => this.afterReplyComplete());
+            this.speakResponse(skillRes.replyText, finishSkill);
           } else {
-            this.afterReplyComplete();
+            finishSkill();
           }
           return;
         }

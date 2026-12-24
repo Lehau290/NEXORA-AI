@@ -396,6 +396,59 @@ def list_online_audio_stations():
     return jsonify({"success": True, "category": category, "query": query, "stations": stations, "count": len(stations)})
 
 
+def fetch_youtube_videos(query: str, limit: int = 8):
+    """Search YouTube live and return direct watch/embed tracks (zero API key)."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    r = requests.get(
+        "https://www.youtube.com/results",
+        params={"search_query": q},
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+        },
+        timeout=8,
+    )
+    html_str = r.text
+    # Extract videoId + title pairs cleanly from ytInitialData JSON embedded in YouTube HTML
+    pattern = re.compile(
+        r'"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]+)"\}\]',
+        re.DOTALL,
+    )
+    tracks = []
+    seen = set()
+    for vid, raw_title in pattern.findall(html_str):
+        if vid in seen:
+            continue
+        seen.add(vid)
+        try:
+            title = json.loads(f'"{raw_title}"')
+        except Exception:
+            title = raw_title
+        tracks.append({
+            "videoId": vid,
+            "title": title[:90],
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&enablejsapi=1&playsinline=1&rel=0",
+            "watchUrl": f"https://www.youtube.com/watch?v={vid}",
+        })
+        if len(tracks) >= limit:
+            break
+
+    # Simple regex fallback if YouTube slightly changed JSON layout
+    if not tracks:
+        for vid in list(dict.fromkeys(re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html_str)))[:min(6, limit)]:
+            tracks.append({
+                "videoId": vid,
+                "title": f"{q} (YouTube)",
+                "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&enablejsapi=1&playsinline=1&rel=0",
+                "watchUrl": f"https://www.youtube.com/watch?v={vid}",
+            })
+    return tracks
+
+
 @siri_bp.route("/audio/youtube", methods=["GET"])
 def search_youtube_audio():
     """Search YouTube songs live to stream directly inside NEXORA Online Audio Player."""
@@ -404,52 +457,7 @@ def search_youtube_audio():
         return jsonify({"success": False, "error": "Thiếu tên bài hát hoặc ca sĩ."}), 400
 
     try:
-        r = requests.get(
-            "https://www.youtube.com/results",
-            params={"search_query": q},
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-                "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
-            },
-            timeout=8,
-        )
-        html_str = r.text
-        # Extract videoId + title pairs cleanly from ytInitialData JSON embedded in YouTube HTML
-        pattern = re.compile(
-            r'"videoRenderer":\{"videoId":"([a-zA-Z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"([^"]+)"\}\]',
-            re.DOTALL,
-        )
-        tracks = []
-        seen = set()
-        for vid, raw_title in pattern.findall(html_str):
-            if vid in seen:
-                continue
-            seen.add(vid)
-            try:
-                title = json.loads(f'"{raw_title}"')
-            except Exception:
-                title = raw_title
-            tracks.append({
-                "videoId": vid,
-                "title": title[:90],
-                "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&enablejsapi=1&playsinline=1&rel=0",
-                "watchUrl": f"https://www.youtube.com/watch?v={vid}",
-            })
-            if len(tracks) >= 8:
-                break
-
-        # Simple regex fallback if YouTube slightly changed JSON layout
-        if not tracks:
-            for vid in list(dict.fromkeys(re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html_str)))[:6]:
-                tracks.append({
-                    "videoId": vid,
-                    "title": f"{q} (YouTube)",
-                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                    "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&enablejsapi=1&playsinline=1&rel=0",
-                    "watchUrl": f"https://www.youtube.com/watch?v={vid}",
-                })
-
+        tracks = fetch_youtube_videos(q, limit=8)
         return jsonify({"success": True, "query": q, "tracks": tracks, "count": len(tracks)})
     except Exception as e:
         return jsonify({"success": False, "error": f"Không tìm được bài hát trực tuyến: {str(e)}"}), 502

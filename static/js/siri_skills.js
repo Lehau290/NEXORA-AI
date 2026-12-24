@@ -318,9 +318,11 @@ const SiriSkills = {
   // Returns { handled: boolean, replyText?: string, cardHtml?: string, forwardToAI?: string, aiProvider?: string }
   // ------------------------------------------------------------
   async tryHandleCommand(rawPrompt) {
-    const text = (rawPrompt || "").trim();
+    const raw = (rawPrompt || "").trim();
+    if (!raw) return { handled: false };
+    // Strip polite conversational prefixes ("bây giờ hãy ...", "giúp tôi ...")
+    const text = raw.replace(/^(?:(?:bây\s+giờ|hiện\s+tại|hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi|làm\s+ơn|bạn\s+hãy|vui\s+lòng)\s+)+/i, "").trim() || raw;
     const p = text.toLowerCase();
-    if (!text) return { handled: false };
 
     // === 0. STANDALONE WAKE CALL ("Hey Siri", "Hey Seri", "Siri", "Seri") ===
     if (/^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i.test(text)) {
@@ -446,7 +448,9 @@ const SiriSkills = {
     }
 
     // 1.6 Open Internal NEXORA Pages & External Apps (YouTube, Facebook, Zalo, ...)
-    if (/^(mở|vào|khởi chạy|open)\s+/i.test(p)) {
+    // Skip here if user explicitly wants to play a video, song, karaoke, or radio inline!
+    const isInlineMediaCmd = /(video|karaoke|bài\s+hát|mở\s+bài|phát\s+bài|nghe\s+bài|bật\s+bài|phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|bật\s+nhạc|phát\s+trực\s+tiếp|radio|đài|podcast)/i.test(p);
+    if (!isInlineMediaCmd && /^(mở|vào|khởi chạy|open)\s+/i.test(p)) {
       // Internal navigation
       if (/(siri|trung tâm điều khiển|nhà thông minh|smart home|báo thức|lời nhắc|phím tắt)/i.test(p)) {
         window.location.hash = "#/siri";
@@ -777,16 +781,25 @@ const SiriSkills = {
       return { handled: true, replyText: `⏮️ Đã quay lại bài: **${tr.title}** — ${tr.artist}.` };
     }
 
-    // Play YouTube Video directly ("Phát video ...", "Xem video ...", "Mở video ...")
-    if (/(phát\s+video|xem\s+video|mở\s+video|play\s+video)/i.test(p)) {
-      const vidM = text.match(/(?:phát\s+video|xem\s+video|mở\s+video|play\s+video)\s*(?:trên\s+youtube\s*)?(.*)$/i);
-      const q = (vidM?.[1] || "").replace(/^(?:youtube|về)\s+/i, "").trim() || "nhạc thư giãn 4k";
+    // Play YouTube Video / Song / Karaoke directly inside NEXORA YouTube Video Player
+    // Matches: "Phát video ...", "Xem video ...", "Mở video ...", "Video bài Tìm Em", "Mở bài Tìm Em",
+    //          "Karaoke bài Tìm Em", "Phát trực tiếp bài Tìm Em", "YouTube bài Tìm Em"
+    if (/(phát\s+video|xem\s+video|mở\s+video|bật\s+video|play\s+video|^video\s+|karaoke|phát\s+trực\s+tiếp|mở\s+bài|bật\s+bài|tìm\s+bài|^youtube\s+.+)/i.test(p)) {
+      let q = text;
+      if (!/karaoke/i.test(p)) {
+        q = text.replace(/^(?:phát\s+trực\s+tiếp|phát\s+video|xem\s+video|mở\s+video|bật\s+video|play\s+video|video|mở\s+bài(?:\s+hát)?|bật\s+bài(?:\s+hát)?|tìm\s+bài(?:\s+hát)?|youtube(?:\s+bằng)?(?:\s+mở)?)\s*/i, "");
+      }
+      q = q
+        .replace(/^(?:trên\s+youtube|youtube|về|bài(?:\s+hát)?|nhạc)\s+/i, "")
+        .replace(/\s+(?:cho\s+tôi|giúp\s+tôi|trên\s+youtube|nhé|nha|đi|ngay)$/i, "")
+        .trim() || "nhạc thư giãn 4k";
       if (typeof OnlineAudio !== "undefined") {
         const track = await OnlineAudio.playSongByVoice(q, true);
         if (track) {
           this.recordUsage("Xem video YouTube", `Xem video ${q.slice(0, 18)}`);
           return {
             handled: true,
+            pauseFollowUp: true,
             replyText: `🎬 Dạ em đang mở phát video **${track.title}** trực tiếp trên giao diện NEXORA AI cho chủ nhân xem ạ!`,
             cardHtml: `
               <div class="mt-2 flex flex-wrap gap-2">
@@ -801,7 +814,7 @@ const SiriSkills = {
     }
 
     // Play Online Radio / Live Music Stream / Specific Song on YouTube / Direct Audio URL
-    if (/(phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|nghe\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài|nghe\s+đài|phát\s+âm\s+thanh|play\s+music|podcast)/i.test(p)) {
+    if (/(phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|bật\s+nhạc|phát\s+bài|nghe\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài|nghe\s+đài|phát\s+âm\s+thanh|play\s+music|podcast)/i.test(p)) {
       // Check direct stream URL
       const urlM = text.match(/https?:\/\/\S+/i);
       if (urlM && typeof OnlineAudio !== "undefined") {
@@ -836,6 +849,7 @@ const SiriSkills = {
           if (st) {
             return {
               handled: true,
+              pauseFollowUp: true,
               replyText: `📻 Dạ em đang phát trực tuyến **${st.name}** (${chosen.label}) ngay trên thanh phát nhạc bên dưới ạ!`,
               cardHtml: `
                 <div class="mt-2 flex flex-wrap gap-2">
@@ -856,6 +870,7 @@ const SiriSkills = {
             this.recordUsage("Phát trực tuyến", `Phát bài ${q.slice(0, 18)}`);
             return {
               handled: true,
+              pauseFollowUp: true,
               replyText: `🎵 Dạ em đang phát trực tuyến **${track.title}** ngay trên giao diện NEXORA AI cho chủ nhân ạ!`,
               cardHtml: `
                 <div class="mt-2 flex flex-wrap gap-2">

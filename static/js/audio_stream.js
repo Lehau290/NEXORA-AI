@@ -271,86 +271,30 @@ const OnlineAudio = {
       this._applyVideoSizeUI();
     }
 
-    // Use Official YouTube IFrame API (YT.Player) when loaded for real Play/Pause/Volume/Error-Recovery!
-    if (window.YT && window.YT.Player) {
-      if (this.ytPlayer && typeof this.ytPlayer.loadVideoById === "function") {
-        try {
-          this.ytPlayer.loadVideoById(tr.videoId);
-          this.ytPlayer.setVolume(Math.round((this.isDucked ? this.volume * 0.15 : this.volume) * 100));
-          this.ytPlayer.playVideo();
-        } catch {
-          this._mountRawYouTubeIframe(safeEmbedUrl);
-        }
-      } else {
-        const container = document.getElementById("nexora-audio-yt-container");
-        if (container) {
-          container.innerHTML = `<div id="nexora-yt-player-mount" class="w-full h-full"></div>`;
-          const playerVars = {
-            autoplay: 1,
-            playsinline: 1,
-            rel: 0,
-            modestbranding: 1,
-            fs: 1,
-            enablejsapi: 1
-          };
-          if (window.location.origin && window.location.origin.startsWith("http")) {
-            playerVars.origin = window.location.origin;
-          }
-          this.ytPlayer = new window.YT.Player("nexora-yt-player-mount", {
-            width: "100%",
-            height: "100%",
-            videoId: tr.videoId,
-            playerVars,
-            events: {
-              onReady: (ev) => {
-                // Ensure iframe has full permissions & referrerPolicy!
-                const ifr = ev.target.getIframe && ev.target.getIframe();
-                if (ifr) {
-                  ifr.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen");
-                  ifr.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-                  ifr.setAttribute("allowfullscreen", "true");
-                }
-                ev.target.setVolume(Math.round((this.isDucked ? this.volume * 0.15 : this.volume) * 100));
-                ev.target.playVideo();
-              },
-              onStateChange: (ev) => {
-                if (ev.data === window.YT.PlayerState.PLAYING) {
-                  this.isPlaying = true;
-                  this.ytErrorRetries = 0;
-                  this.renderDock();
-                  this.renderHubStatus();
-                } else if (ev.data === window.YT.PlayerState.PAUSED) {
-                  this.isPlaying = false;
-                  this.renderDock();
-                  this.renderHubStatus();
-                } else if (ev.data === window.YT.PlayerState.ENDED) {
-                  this.next();
-                }
-              },
-              onError: (ev) => {
-                // Error 101 / 150 / 153 = owner blocked third-party embed -> auto-switch to next embeddable video!
-                console.warn("YouTube Player error code:", ev.data);
-                if (this.ytErrorRetries < Math.min(4, this.youtubeTracks.length - 1)) {
-                  this.ytErrorRetries += 1;
-                  showToast("Video này chủ kênh chặn nhúng, tự động chuyển sang bản phát được trên YouTube...", "info");
-                  this.next();
-                } else {
-                  showToast("Kênh YouTube chặn nhúng video này — bấm nút '▶️ YouTube' trên thanh phát để xem trực tiếp!", "warning");
-                }
-              }
-            }
-          });
-        }
+    // Always create the <iframe> WITH full allow + referrerpolicy attributes from millisecond 0
+    // (Chrome/Edge evaluate iframe `allow` at creation time — setting it later in onReady is too late!),
+    // then attach the official YT.Player API controller to that existing iframe.
+    if (this.ytPlayer && typeof this.ytPlayer.loadVideoById === "function" && document.getElementById("nexora-audio-yt-iframe")) {
+      try {
+        this.ytPlayer.loadVideoById(tr.videoId);
+        this.ytPlayer.setVolume(Math.round((this.isDucked ? this.volume * 0.15 : this.volume) * 100));
+        this.ytPlayer.playVideo();
+      } catch {
+        this._mountAndBindYouTubeIframe(safeEmbedUrl);
       }
     } else {
-      this._mountRawYouTubeIframe(safeEmbedUrl);
+      this._mountAndBindYouTubeIframe(safeEmbedUrl);
     }
 
     this.renderDock();
     this.renderHubStatus();
   },
 
-  _mountRawYouTubeIframe(embedUrl) {
+  _mountAndBindYouTubeIframe(embedUrl) {
+    if (this.ytPlayer) {
+      try { this.ytPlayer.destroy(); } catch {}
+      this.ytPlayer = null;
+    }
     const container = document.getElementById("nexora-audio-yt-container");
     if (!container) return;
     container.innerHTML = `
@@ -364,6 +308,59 @@ const OnlineAudio = {
         allowfullscreen
       ></iframe>
     `;
+
+    // Bind official YT.Player API to the existing iframe (works whether API is ready now or loads shortly after)
+    const bindController = () => {
+      const iframeEl = document.getElementById("nexora-audio-yt-iframe");
+      if (!iframeEl || !(window.YT && window.YT.Player)) return;
+      try {
+        this.ytPlayer = new window.YT.Player("nexora-audio-yt-iframe", {
+          events: {
+            onReady: (ev) => {
+              ev.target.setVolume(Math.round((this.isDucked ? this.volume * 0.15 : this.volume) * 100));
+              ev.target.playVideo();
+            },
+            onStateChange: (ev) => {
+              if (ev.data === window.YT.PlayerState.PLAYING) {
+                this.isPlaying = true;
+                this.ytErrorRetries = 0;
+                this.renderDock();
+                this.renderHubStatus();
+              } else if (ev.data === window.YT.PlayerState.PAUSED) {
+                this.isPlaying = false;
+                this.renderDock();
+                this.renderHubStatus();
+              } else if (ev.data === window.YT.PlayerState.ENDED) {
+                this.next();
+              }
+            },
+            onError: (ev) => {
+              console.warn("YouTube Player error code:", ev.data);
+              if (this.ytErrorRetries < Math.min(4, this.youtubeTracks.length - 1)) {
+                this.ytErrorRetries += 1;
+                showToast("Video này chủ kênh chặn nhúng, tự động chuyển sang bản phát được trên YouTube...", "info");
+                this.next();
+              } else {
+                showToast("Kênh YouTube chặn nhúng video này — bấm nút 'YT ↗' trên thanh phát để xem trực tiếp!", "warning");
+              }
+            }
+          }
+        });
+      } catch (e) {
+        console.warn("YT.Player bind fallback to native iframe:", e);
+      }
+    };
+
+    if (window.YT && window.YT.Player) {
+      bindController();
+    } else {
+      const prevReady = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        this.ytApiReady = true;
+        if (typeof prevReady === "function") prevReady();
+        bindController();
+      };
+    }
   },
 
   toggleVideoExpand() {
