@@ -102,45 +102,72 @@ def run_tests():
     # Clean up uploaded test document from database
     client.delete(f"/api/knowledge/documents/{doc_id}", headers={"Authorization": f"Bearer {demo_token}"})
 
-    # 11. Test Multi-Agent Workflow Creation
+    # 11. Test Multi-Agent Workflow Creation & Cleanup
     res = client.post("/api/workflows/create", json={
-        "goal": "Lập kế hoạch kinh doanh mở chuỗi quán cà phê công nghệ tại TP.HCM"
+        "goal": "Lập kế hoạch kinh doanh mở chuỗi quán cà phê công nghệ tại TP.HCM",
+        "agents": ["general-assistant"]
     }, headers={"Authorization": f"Bearer {demo_token}"})
     assert res.status_code in (200, 201), f"Workflow create failed: {res.data}"
     wf_res = res.get_json()
-    assert "workflow_id" in wf_res
-    print(f"✓ 11. Khoi tao Multi-Agent Workflow Backend: OK (Workflow ID: {wf_res['workflow_id']})")
+    wf_id = wf_res["workflow_id"]
+    assert wf_id, "Missing workflow_id"
+    client.post(f"/api/workflows/{wf_id}/stop", headers={"Authorization": f"Bearer {demo_token}"})
+    client.delete(f"/api/workflows/{wf_id}", headers={"Authorization": f"Bearer {demo_token}"})
+    print(f"✓ 11. Khoi tao Multi-Agent Workflow Backend: OK (Workflow ID: {wf_id}, da don sach)")
 
-    # 12. Test Agent Studio Creation
+    # 12. Test Agent Studio Creation, Duplicate x2, & Cleanup
     res = client.post("/api/agents/create", json={
-        "name": "AI Startup Advisor",
+        "name": "AI Startup Advisor Test",
         "avatar": "🚀",
         "description": "Cố vấn khởi nghiệp và mô hình Lean Startup",
         "system_instructions": "Bạn là chuyên gia cố vấn khởi nghiệp tại NEXORA AI. Giúp người dùng tinh gọn mô hình kinh doanh.",
         "role_desc": "Cố vấn khởi nghiệp",
         "expertise": "Lean Startup, Pitching, MVP",
         "response_tone": "Truyền cảm hứng, sắc sảo",
-        "ai_model": "gemini-2.0-flash",
+        "ai_model": "gemini-flash-lite-latest",
         "tools_enabled": ["rag", "web_search"]
     }, headers={"Authorization": f"Bearer {demo_token}"})
     assert res.status_code in (200, 201), f"Agent create failed: {res.data}"
-    print("✓ 12. Agent Studio (Tự tạo Custom Agent): OK")
+    test_agent_id = res.get_json()["agent_id"]
 
-    # 13. Test User Personal API Keys Management (Gemini, OpenAI, Claude Anthropic, DeepSeek)
-    for p, k in [("gemini", "AIzaSyTestMock123"), ("openai", "sk-proj-TestMock123"), ("anthropic", "sk-ant-api03-TestMock123"), ("deepseek", "sk-deepseek-TestMock123")]:
-        res = client.post("/api/auth/keys", json={"provider": p, "api_key": k}, headers={"Authorization": f"Bearer {demo_token}"})
-        assert res.status_code == 200, f"Save user key for {p} failed: {res.data}"
+    dup1 = client.post(f"/api/agents/{test_agent_id}/duplicate", headers={"Authorization": f"Bearer {demo_token}"})
+    assert dup1.status_code == 200, f"Duplicate #1 failed: {dup1.data}"
+    dup2 = client.post(f"/api/agents/{test_agent_id}/duplicate", headers={"Authorization": f"Bearer {demo_token}"})
+    assert dup2.status_code == 200, f"Duplicate #2 failed: {dup2.data}"
+    for aid in (test_agent_id, dup1.get_json()["new_agent_id"], dup2.get_json()["new_agent_id"]):
+        client.delete(f"/api/agents/{aid}/delete", headers={"Authorization": f"Bearer {demo_token}"})
+    print("✓ 12. Agent Studio (Tao, Nhan ban x2, Xoa): OK")
 
-    res = client.get("/api/auth/keys", headers={"Authorization": f"Bearer {demo_token}"})
-    assert res.status_code == 200
-    keys_res = res.get_json().get("keys", {})
-    assert keys_res.get("gemini") is True
-    assert keys_res.get("openai") is True
-    assert keys_res.get("anthropic") is True
-    assert keys_res.get("deepseek") is True
+    # 13. Test User Personal API Keys Management (preserve existing keys)
+    conn_backup = get_db()
+    old_keys = [dict(r) for r in conn_backup.execute("SELECT provider, api_key_encrypted, is_active FROM user_api_keys WHERE user_id = 2").fetchall()]
+    conn_backup.close()
+
+    try:
+        for p, k in [("gemini", "AIzaSyTestMock123"), ("openai", "sk-proj-TestMock123"), ("anthropic", "sk-ant-api03-TestMock123"), ("deepseek", "sk-deepseek-TestMock123")]:
+            res = client.post("/api/auth/keys", json={"provider": p, "api_key": k}, headers={"Authorization": f"Bearer {demo_token}"})
+            assert res.status_code == 200, f"Save user key for {p} failed: {res.data}"
+
+        res = client.get("/api/auth/keys", headers={"Authorization": f"Bearer {demo_token}"})
+        assert res.status_code == 200
+        keys_res = res.get_json().get("keys", {})
+        assert keys_res.get("gemini") is True
+        assert keys_res.get("openai") is True
+        assert keys_res.get("anthropic") is True
+        assert keys_res.get("deepseek") is True
+    finally:
+        conn_restore = get_db()
+        conn_restore.execute("DELETE FROM user_api_keys WHERE user_id = 2")
+        for ok in old_keys:
+            conn_restore.execute(
+                "INSERT INTO user_api_keys (user_id, provider, api_key_encrypted, is_active) VALUES (2, ?, ?, ?)",
+                (ok["provider"], ok["api_key_encrypted"], ok["is_active"])
+            )
+        conn_restore.commit()
+        conn_restore.close()
     print("✓ 13. Quan ly User Personal API Keys (Gemini, OpenAI, Claude, DeepSeek): OK")
 
-    # 14. Test Continuous Self-Learning Memory (ChatGPT / Gemini Memory)
+    # 14. Test Continuous Self-Learning Memory (ChatGPT / Gemini Memory) & Cleanup
     res = client.post("/api/chat/memory", json={
         "topic": "Sở thích lập trình",
         "content": "Người dùng là lập trình viên chuyên sâu C++ và AI Agents"
@@ -154,9 +181,10 @@ def run_tests():
     assert res.status_code == 200
     memories = res.get_json().get("memories", [])
     assert any(m["id"] == mem_id for m in memories)
+    client.delete(f"/api/chat/memory/{mem_id}", headers={"Authorization": f"Bearer {demo_token}"})
     print("✓ 14. AI Continuous Self-Learning Memory (ai_memories): OK")
 
-    # 15. Test Conversation Management (Rename, Favorite, Export)
+    # 15. Test Conversation Management (Rename, Favorite, Export, Delete)
     # Create conversation
     res = client.post("/api/chat/conversations/create", json={
         "title": "Hội thoại thử nghiệm Backend"
@@ -179,7 +207,8 @@ def run_tests():
     res = client.get(f"/api/chat/conversations/{c_id}/export?format=txt", headers={"Authorization": f"Bearer {demo_token}"})
     assert res.status_code == 200
     assert b"NEXORA AI CONVERSATION EXPORT" in res.data
-    print("✓ 15. Quan ly hoi thoai (Doi ten, Yeu thich, Export TXT): OK")
+    client.delete(f"/api/chat/conversations/{c_id}/delete", headers={"Authorization": f"Bearer {demo_token}"})
+    print("✓ 15. Quan ly hoi thoai (Doi ten, Yeu thich, Export TXT, Xoa): OK")
 
     # 16. Test Token Refresh
     res = client.post("/api/auth/refresh-token", headers={"Authorization": f"Bearer {demo_token}"})

@@ -19,6 +19,22 @@ class BaseAIProvider:
     def stream_generate(self, messages: List[Dict[str, str]], system_prompt: str = "", model: str = None, **kwargs) -> Generator[str, None, None]:
         raise NotImplementedError
 
+def _parse_image_data_url(image_data: str):
+    """Extract (mime_type, base64_data) from a data:image/...;base64,... URL."""
+    if not image_data or not isinstance(image_data, str):
+        return None, None
+    match = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", image_data.strip(), re.DOTALL)
+    if match:
+        return match.group(1), match.group(2)
+    return None, None
+
+def _normalize_gemini_model(model: str = None) -> str:
+    model = (model or Config.DEFAULT_AI_MODEL or "gemini-flash-lite-latest").strip()
+    deprecated_markers = ("2.0-flash", "2.5-flash", "1.5-pro", "1.5-flash")
+    if any(m in model.lower() for m in deprecated_markers):
+        return "gemini-flash-lite-latest"
+    return model
+
 class GeminiProvider(BaseAIProvider):
     """Google Gemini AI Provider with real REST streaming and standard completions."""
     
@@ -34,17 +50,25 @@ class GeminiProvider(BaseAIProvider):
 
     def stream_generate(self, messages: List[Dict[str, str]], system_prompt: str = "", model: str = None, **kwargs) -> Generator[str, None, None]:
         self._check_key()
-        model = model or Config.DEFAULT_AI_MODEL or "gemini-flash-lite-latest"
-        if "2.0-flash" in model or "2.5-flash" in model:
-            model = "gemini-flash-lite-latest"
+        model = _normalize_gemini_model(model)
+        image_data = kwargs.get("image_data")
+        mime_type, b64_img = _parse_image_data_url(image_data)
 
         # Format messages for Gemini API
         contents = []
-        for msg in messages:
+        for idx, msg in enumerate(messages):
             role = "user" if msg["role"] in ("user", "human") else "model"
+            parts = [{"text": msg["content"]}]
+            if idx == len(messages) - 1 and role == "user" and mime_type and b64_img:
+                parts.append({
+                    "inlineData": {
+                        "mimeType": mime_type,
+                        "data": b64_img
+                    }
+                })
             contents.append({
                 "role": role,
-                "parts": [{"text": msg["content"]}]
+                "parts": parts
             })
 
         payload = {
@@ -61,10 +85,10 @@ class GeminiProvider(BaseAIProvider):
             }
 
         headers = {"Content-Type": "application/json"}
-        candidate_models = [model]
-        for fallback_m in ["gemini-3-flash-preview", "gemini-3.8-flash", "gemini-flash-latest"]:
-            if fallback_m not in candidate_models:
-                candidate_models.append(fallback_m)
+        candidate_models = []
+        for m in [model, "gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest"]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
 
         last_error = None
         for cur_model in candidate_models:
@@ -72,26 +96,29 @@ class GeminiProvider(BaseAIProvider):
             try:
                 response = requests.post(url, headers=headers, json=payload, stream=True, timeout=60)
                 if response.status_code == 200:
-                    for line in response.iter_lines(decode_unicode=True):
-                        if line:
-                            if line.startswith("data: "):
-                                data_str = line[6:].strip()
-                                if data_str == "[DONE]":
-                                    break
-                                try:
-                                    data_json = json.loads(data_str)
-                                    candidates = data_json.get("candidates", [])
-                                    if candidates:
-                                        parts = candidates[0].get("content", {}).get("parts", [])
-                                        for p in parts:
-                                            text = p.get("text", "")
-                                            if text:
-                                                yield text
-                                except json.JSONDecodeError:
-                                    continue
+                    response.encoding = "utf-8"
+                    for raw_line in response.iter_lines(decode_unicode=False):
+                        if not raw_line:
+                            continue
+                        line = raw_line.decode("utf-8", errors="replace")
+                        if line.startswith("data: "):
+                            data_str = line[6:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                data_json = json.loads(data_str)
+                                candidates = data_json.get("candidates", [])
+                                if candidates:
+                                    parts = candidates[0].get("content", {}).get("parts", [])
+                                    for p in parts:
+                                        text = p.get("text", "")
+                                        if text:
+                                            yield text
+                            except json.JSONDecodeError:
+                                continue
                     return
-                elif response.status_code in (404, 503):
-                    last_error = response.text
+                elif response.status_code in (404, 429, 503):
+                    last_error = f"({response.status_code}) {response.text[:300]}"
                     continue
                 else:
                     err_detail = response.text
@@ -110,12 +137,15 @@ class GeminiProvider(BaseAIProvider):
 
     def generate(self, prompt: str, system_prompt: str = "", model: str = None, **kwargs) -> Dict[str, Any]:
         self._check_key()
-        model = model or Config.DEFAULT_AI_MODEL or "gemini-flash-lite-latest"
-        if "2.0-flash" in model or "2.5-flash" in model:
-            model = "gemini-flash-lite-latest"
+        model = _normalize_gemini_model(model)
+
+        parts = [{"text": prompt}]
+        mime_type, b64_img = _parse_image_data_url(kwargs.get("image_data"))
+        if mime_type and b64_img:
+            parts.append({"inlineData": {"mimeType": mime_type, "data": b64_img}})
 
         payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": [{"parts": parts}],
             "generationConfig": {
                 "temperature": kwargs.get("temperature", 0.7),
                 "maxOutputTokens": kwargs.get("max_tokens", 4096)
@@ -124,7 +154,12 @@ class GeminiProvider(BaseAIProvider):
         if system_prompt:
             payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
-        candidate_models = [model, "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-flash-latest"]
+        candidate_models = []
+        for m in [model, "gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest"]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
+
+        last_error = None
         for cur_model in candidate_models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{cur_model}:generateContent?key={self.api_key}"
             try:
@@ -135,10 +170,12 @@ class GeminiProvider(BaseAIProvider):
                     text = "".join([p.get("text", "") for p in candidates[0].get("content", {}).get("parts", [])]) if candidates else ""
                     tokens = data.get("usageMetadata", {}).get("totalTokenCount", 0)
                     return {"text": text, "tokens": tokens, "model": cur_model}
-            except Exception:
+                last_error = f"({res.status_code}) {res.text[:250]}"
+            except Exception as e:
+                last_error = str(e)
                 continue
 
-        raise AIProviderException("Không thể kết nối đến mô hình Gemini.")
+        raise AIProviderException(f"Không thể kết nối đến mô hình Gemini: {last_error or 'Lỗi không xác định'}")
 
 class OpenAIProvider(BaseAIProvider):
     """OpenAI API Provider (GPT-4o, GPT-4o-mini)."""
@@ -176,8 +213,12 @@ class OpenAIProvider(BaseAIProvider):
             if res.status_code != 200:
                 raise AIProviderException(f"OpenAI API Error ({res.status_code}): {res.text}")
             
-            for line in res.iter_lines(decode_unicode=True):
-                if line and line.startswith("data: "):
+            res.encoding = "utf-8"
+            for raw_line in res.iter_lines(decode_unicode=False):
+                if not raw_line:
+                    continue
+                line = raw_line.decode("utf-8", errors="replace")
+                if line.startswith("data: "):
                     data_str = line[6:].strip()
                     if data_str == "[DONE]":
                         break
@@ -250,8 +291,12 @@ class AnthropicProvider(BaseAIProvider):
             if res.status_code != 200:
                 raise AIProviderException(f"Anthropic API Error ({res.status_code}): {res.text}")
             
-            for line in res.iter_lines(decode_unicode=True):
-                if line and line.startswith("data: "):
+            res.encoding = "utf-8"
+            for raw_line in res.iter_lines(decode_unicode=False):
+                if not raw_line:
+                    continue
+                line = raw_line.decode("utf-8", errors="replace")
+                if line.startswith("data: "):
                     data_str = line[6:].strip()
                     try:
                         data_json = json.loads(data_str)
@@ -322,8 +367,12 @@ class DeepSeekProvider(BaseAIProvider):
             if res.status_code != 200:
                 raise AIProviderException(f"DeepSeek API Error ({res.status_code}): {res.text}")
             
-            for line in res.iter_lines(decode_unicode=True):
-                if line and line.startswith("data: "):
+            res.encoding = "utf-8"
+            for raw_line in res.iter_lines(decode_unicode=False):
+                if not raw_line:
+                    continue
+                line = raw_line.decode("utf-8", errors="replace")
+                if line.startswith("data: "):
                     data_str = line[6:].strip()
                     if data_str == "[DONE]":
                         break

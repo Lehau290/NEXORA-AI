@@ -29,7 +29,9 @@ class MultiAgentOrchestrator:
         workflow_id = cursor.lastrowid
 
         # Selected agents or default team
-        agent_list = participating_agents or ["general-assistant", "research-agent", "data-analyst", "marketing-agent", "writing-agent"]
+        agent_list = [a for a in (participating_agents or []) if a]
+        if not agent_list:
+            agent_list = ["general-assistant", "research-agent", "data-analyst", "marketing-agent", "writing-agent"]
 
         step_definitions = [
             ("Lập kế hoạch phân bổ nhiệm vụ", "general-assistant", "Phân tích yêu cầu và phân rã các đầu mục công việc chuyên môn."),
@@ -40,8 +42,12 @@ class MultiAgentOrchestrator:
             ("Đánh giá nghiệm thu & phê duyệt của Manager", "general-assistant", "Tổng duyệt chất lượng, tóm tắt điều hành và kết luận khả thi.")
         ]
 
+        filtered_steps = [s for s in step_definitions if s[1] in agent_list]
+        if not filtered_steps:
+            filtered_steps = step_definitions
+
         order = 1
-        for step_name, agent_slug, desc in step_definitions:
+        for step_name, agent_slug, desc in filtered_steps:
             # Find agent id
             cursor.execute("SELECT id FROM agents WHERE slug = ?", (agent_slug,))
             agent_row = cursor.fetchone()
@@ -120,7 +126,18 @@ NHIỆM VỤ CỦA BẠN:
 - Trình bày cuốn hút và sẵn sàng trình bày trước nhà đầu tư.""",
         }
 
-        agent_prompt = prompts.get(agent_slug, f"Thực hiện bước {step_name} cho mục tiêu: {goal}\nBối cảnh: {previous_context}")
+        if agent_slug == "general-assistant" and ("nghiệm thu" in step_name.lower() or "phê duyệt" in step_name.lower()):
+            agent_prompt = f"""Bạn là Quản lý dự án cao cấp (Manager Agent) tại NEXORA AI thực hiện bước NGHIỆM THU CUỐI CÙNG.
+MỤC TIÊU DỰ ÁN: {goal}
+BÁO CÁO ĐÃ TỔNG HỢP TỪ TOÀN ĐỘI NGŨ:
+{previous_context}
+
+NHIỆM VỤ CỦA BẠN:
+- Đánh giá mức độ khả thi, tính nhất quán giữa nghiên cứu, tài chính và kế hoạch tiếp thị.
+- Chỉ ra 3 rủi ro trọng yếu và phương án phòng ngừa cụ thể.
+- Viết bản Tóm Tắt Điều Hành (Executive Summary) ngắn gọn, sắc bén và quyết định phê duyệt triển khai."""
+        else:
+            agent_prompt = prompts.get(agent_slug, f"Thực hiện bước {step_name} cho mục tiêu: {goal}\nBối cảnh: {previous_context}")
 
         try:
             res = provider.generate(
@@ -134,81 +151,95 @@ NHIỆM VỤ CỦA BẠN:
 
     @staticmethod
     def execute_workflow_sync(workflow_id: int, user_api_key: str = None):
-        """Execute all steps of the workflow in background thread, updating status in DB."""
+        """Execute pending steps of the workflow in background thread, updating status in DB."""
         conn = get_db()
         cursor = conn.cursor()
 
-        # Update workflow status to running
-        cursor.execute("UPDATE workflows SET status = 'running', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (workflow_id,))
-        conn.commit()
+        try:
+            # Update workflow status to running
+            cursor.execute("UPDATE workflows SET status = 'running', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (workflow_id,))
+            conn.commit()
 
-        # Fetch workflow details
-        workflow = cursor.execute("SELECT id, user_id, title, goal FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
-        if not workflow:
+            # Fetch workflow details
+            workflow = cursor.execute("SELECT id, user_id, title, goal FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+            if not workflow:
+                return
+
+            steps = cursor.execute("""
+                SELECT s.id, s.step_order, s.step_name, s.status, s.result, a.slug AS agent_slug, a.name AS agent_name
+                FROM workflow_steps s
+                JOIN agents a ON s.agent_id = a.id
+                WHERE s.workflow_id = ?
+                ORDER BY s.step_order ASC
+            """, (workflow_id,)).fetchall()
+
+            previous_outputs = []
+            stopped_early = False
+
+            for step in steps:
+                # Preserve already completed steps when resuming a paused workflow
+                if step["status"] == "completed" and step["result"]:
+                    previous_outputs.append(f"### {step['agent_name']} ({step['step_name']}):\n{step['result']}")
+                    continue
+
+                # Check if workflow was cancelled or paused
+                curr_wf = cursor.execute("SELECT status FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+                if curr_wf and curr_wf["status"] in ("paused", "failed"):
+                    stopped_early = True
+                    break
+
+                # Mark step running
+                cursor.execute("UPDATE workflow_steps SET status = 'running' WHERE id = ?", (step["id"],))
+                cursor.execute("UPDATE agent_tasks SET status = 'running' WHERE workflow_id = ? AND name = ?", (workflow_id, step["step_name"]))
+                conn.commit()
+
+                start_t = time.time()
+                context = "\n\n".join(previous_outputs[-2:]) if previous_outputs else "Bắt đầu khởi tạo dự án."
+                
+                # Execute AI generation
+                result_text = MultiAgentOrchestrator.run_step_ai(
+                    agent_slug=step["agent_slug"],
+                    step_name=step["step_name"],
+                    goal=workflow["goal"],
+                    previous_context=context,
+                    user_api_key=user_api_key
+                )
+                duration_ms = int((time.time() - start_t) * 1000)
+
+                # Store result
+                cursor.execute("""
+                    UPDATE workflow_steps 
+                    SET status = 'completed', result = ? 
+                    WHERE id = ?
+                """, (result_text, step["id"]))
+
+                cursor.execute("""
+                    UPDATE agent_tasks 
+                    SET status = 'completed', output_result = ?, duration_ms = ?
+                    WHERE workflow_id = ? AND name = ?
+                """, (result_text, duration_ms, workflow_id, step["step_name"]))
+
+                previous_outputs.append(f"### {step['agent_name']} ({step['step_name']}):\n{result_text}")
+                conn.commit()
+
+            if not stopped_early:
+                # Final master summary
+                summary = f"# BÁO CÁO TỔNG HỢP MULTI-AGENT NEXORA AI\n\n**Mục tiêu**: {workflow['goal']}\n**Số lượng Agent tham gia**: {len(steps)}\n\n" + "\n\n---\n\n".join(previous_outputs)
+                cursor.execute("""
+                    UPDATE workflows 
+                    SET status = 'completed', summary = ?, updated_at = CURRENT_TIMESTAMP 
+                    WHERE id = ?
+                """, (summary, workflow_id))
+                conn.commit()
+        except Exception as e:
+            print(f"Workflow {workflow_id} failed: {e}")
+            try:
+                cursor.execute("UPDATE workflows SET status = 'failed', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (workflow_id,))
+                conn.commit()
+            except Exception:
+                pass
+        finally:
             conn.close()
-            return
-
-        steps = cursor.execute("""
-            SELECT s.id, s.step_order, s.step_name, s.status, a.slug AS agent_slug, a.name AS agent_name
-            FROM workflow_steps s
-            JOIN agents a ON s.agent_id = a.id
-            WHERE s.workflow_id = ?
-            ORDER BY s.step_order ASC
-        """, (workflow_id,)).fetchall()
-
-        previous_outputs = []
-
-        for step in steps:
-            # Check if workflow was cancelled or paused
-            curr_wf = cursor.execute("SELECT status FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
-            if curr_wf and curr_wf["status"] in ("paused", "failed"):
-                break
-
-            # Mark step running
-            cursor.execute("UPDATE workflow_steps SET status = 'running' WHERE id = ?", (step["id"],))
-            cursor.execute("UPDATE agent_tasks SET status = 'running' WHERE workflow_id = ? AND name = ?", (workflow_id, step["step_name"]))
-            conn.commit()
-
-            start_t = time.time()
-            context = "\n\n".join(previous_outputs[-2:]) if previous_outputs else "Bắt đầu khởi tạo dự án."
-            
-            # Execute AI generation
-            result_text = MultiAgentOrchestrator.run_step_ai(
-                agent_slug=step["agent_slug"],
-                step_name=step["step_name"],
-                goal=workflow["goal"],
-                previous_context=context,
-                user_api_key=user_api_key
-            )
-            duration_ms = int((time.time() - start_t) * 1000)
-
-            # Store result
-            cursor.execute("""
-                UPDATE workflow_steps 
-                SET status = 'completed', result = ? 
-                WHERE id = ?
-            """, (result_text, step["id"]))
-
-            cursor.execute("""
-                UPDATE agent_tasks 
-                SET status = 'completed', output_result = ?, duration_ms = ?
-                WHERE workflow_id = ? AND name = ?
-            """, (result_text, duration_ms, workflow_id, step["step_name"]))
-
-            previous_outputs.append(f"### {step['agent_name']} ({step['step_name']}):\n{result_text}")
-            conn.commit()
-
-        # Final master summary
-        summary = f"# BÁO CÁO TỔNG HỢP MULTI-AGENT NEXORA AI\n\n**Mục tiêu**: {workflow['goal']}\n**Số lượng Agent tham gia**: {len(steps)}\n\n" + "\n\n---\n\n".join(previous_outputs)
-
-        cursor.execute("""
-            UPDATE workflows 
-            SET status = 'completed', summary = ?, updated_at = CURRENT_TIMESTAMP 
-            WHERE id = ?
-        """, (summary, workflow_id))
-
-        conn.commit()
-        conn.close()
 
     @staticmethod
     def start_workflow_async(workflow_id: int, user_api_key: str = None):

@@ -8,6 +8,7 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 class Config:
+    BASE_DIR = BASE_DIR
     SECRET_KEY = os.getenv("SECRET_KEY", "nexora-ai-ultra-secure-jwt-key-2026-x9z2p")
     JWT_ALGORITHM = "HS256"
     JWT_EXPIRATION_HOURS = 72

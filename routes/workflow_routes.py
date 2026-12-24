@@ -30,6 +30,20 @@ def get_user_workflows():
 
     return jsonify({"success": True, "workflows": result})
 
+def _get_user_gemini_key(user_id: int):
+    try:
+        conn = get_db()
+        row = conn.execute(
+            "SELECT api_key_encrypted FROM user_api_keys WHERE user_id = ? AND provider = 'gemini' AND is_active = 1",
+            (user_id,)
+        ).fetchone()
+        conn.close()
+        if row and row["api_key_encrypted"] and "testmock" not in row["api_key_encrypted"].lower() and len(row["api_key_encrypted"].strip()) > 10:
+            return row["api_key_encrypted"].strip()
+    except Exception:
+        pass
+    return None
+
 @workflow_bp.route("/create", methods=["POST"])
 @token_required
 def create_workflow():
@@ -53,7 +67,7 @@ def create_workflow():
     )
 
     # Start multi-agent execution asynchronously
-    MultiAgentOrchestrator.start_workflow_async(workflow_id)
+    MultiAgentOrchestrator.start_workflow_async(workflow_id, user_api_key=_get_user_gemini_key(user_id))
 
     return jsonify({
         "success": True,
@@ -119,7 +133,7 @@ def resume_workflow(wf_id: int):
     conn.execute("UPDATE workflows SET status = 'running' WHERE id = ? AND user_id = ?", (wf_id, g.current_user["id"]))
     conn.commit()
     conn.close()
-    MultiAgentOrchestrator.start_workflow_async(wf_id)
+    MultiAgentOrchestrator.start_workflow_async(wf_id, user_api_key=_get_user_gemini_key(g.current_user["id"]))
     return jsonify({"success": True, "message": "Đã tiếp tục thực hiện quy trình."})
 
 @workflow_bp.route("/<int:wf_id>/stop", methods=["POST"])

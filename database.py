@@ -109,7 +109,7 @@ def init_db():
         role_desc TEXT NOT NULL,
         expertise TEXT NOT NULL,
         response_tone TEXT DEFAULT 'Chuyên nghiệp và chi tiết',
-        ai_model TEXT DEFAULT 'gemini-2.0-flash',
+        ai_model TEXT DEFAULT 'gemini-flash-lite-latest',
         tools_enabled TEXT DEFAULT '["web_search", "code_interpreter", "rag"]',
         is_system INTEGER DEFAULT 0,
         is_active INTEGER DEFAULT 1,
@@ -415,7 +415,7 @@ def init_db():
             "Trợ lý đa năng toàn diện",
             "Giải đáp câu hỏi đa lĩnh vực, tư duy phân tích, lập kế hoạch, tổng quan kiến thức.",
             "Thân thiện, chuyên nghiệp, thông thái",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["web_search", "code_interpreter", "rag"]),
             1, 1, 1
         ),
@@ -429,7 +429,7 @@ def init_db():
             "Chuyên gia phát triển phần mềm & kiến trúc",
             "Python, JavaScript/TypeScript, Go, Rust, Java, C++, SQL, Docker, CI/CD, thuật toán, debug.",
             "Chính xác, kỹ thuật cao, súc tích",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["code_interpreter", "rag", "web_search"]),
             1, 1, 1
         ),
@@ -443,7 +443,7 @@ def init_db():
             "Nhà nghiên cứu và thẩm định thông tin",
             "Phân tích học thuật, tổng hợp tài liệu chuyên sâu, xác thực dữ liệu, tổng quan thị trường.",
             "Học thuật, logic, trung lập và sâu sắc",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["web_search", "rag"]),
             1, 1, 1
         ),
@@ -457,7 +457,7 @@ def init_db():
             "Chuyên gia sáng tạo nội dung & biên tập",
             "Copywriting, Storytelling, Email doanh nghiệp, Bài xã luận, Báo cáo chuyên đề, SEO Content.",
             "Lôi cuốn, tinh tế, giàu cảm xúc và sắc bén",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["rag"]),
             1, 1, 1
         ),
@@ -471,7 +471,7 @@ def init_db():
             "Cố vấn giáo dục và gia sư cá nhân",
             "Toán, Khoa học, Ngoại ngữ, Lịch sử, Kỹ năng tư duy phản biện, Xây dựng lộ trình ôn thi.",
             "Ân cần, khích lệ, dễ hiểu và sư phạm",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["rag"]),
             1, 1, 1
         ),
@@ -485,7 +485,7 @@ def init_db():
             "Chuyên gia phân tích dữ liệu & BI",
             "Phân tích CSV/Excel, Thống kê mô tả, Mô hình hóa dự báo, Trực quan hóa dữ liệu, SQL insights.",
             "Dựa trên dữ liệu, khách quan, định lượng",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["code_interpreter", "rag"]),
             1, 1, 1
         ),
@@ -499,7 +499,7 @@ def init_db():
             "Chuyên gia ngôn ngữ & dịch thuật quốc tế",
             "Dịch thuật Anh - Việt, Nhật, Hàn, Trung, Pháp, Đức; Chuyển ngữ thuật ngữ kỹ thuật, Hiệu đính bản dịch.",
             "Mượt mà, chuẩn văn hóa bản địa, tinh tế",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["rag"]),
             1, 1, 1
         ),
@@ -513,7 +513,7 @@ def init_db():
             "Chiến lược gia Marketing & Tăng trưởng",
             "Go-To-Market, Phân khúc khách hàng (STP), Content Marketing, Performance Ads, Phễu chuyển đổi.",
             "Sáng tạo, đột phá, hướng kết quả, sắc sảo",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["web_search", "rag"]),
             1, 1, 1
         )
@@ -531,7 +531,7 @@ def init_db():
         ("site_name", "NEXORA AI", "Tên nền tảng"),
         ("site_tagline", "One Platform. Multiple AI Agents. Infinite Possibilities.", "Khẩu hiệu nền tảng"),
         ("default_provider", "gemini", "Nhà cung cấp AI mặc định"),
-        ("default_model", "gemini-2.0-flash", "Mô hình AI mặc định"),
+        ("default_model", "gemini-flash-lite-latest", "Mô hình AI mặc định"),
         ("allow_user_registration", "true", "Cho phép người dùng tự đăng ký"),
         ("max_daily_requests", "100", "Số yêu cầu tối đa mỗi ngày cho tài khoản Free"),
         ("enable_web_search", "true", "Bật tính năng tìm kiếm web cho AI"),
@@ -552,12 +552,16 @@ def init_db():
             VALUES (1, 2, ?, 'Kế hoạch phát triển dự án công nghệ AI Agents', 1)
         """, (gen_agent["id"],))
 
-        cursor.execute("""
-            INSERT OR IGNORE INTO messages (conversation_id, sender_type, content, model_used, tokens_used)
-            VALUES 
-            (1, 'user', 'Xin chào NEXORA AI! Hãy cho tôi biết tổng quan về nền tảng Multi-Agent này.', 'user', 0),
-            (1, 'assistant', 'Chào mừng bạn đến với **NEXORA AI** – Nền tảng Đa Tác Nhân Trí Tuệ Nhân Tạo thế hệ mới! 🚀\\n\\nTại NEXORA AI, bạn không chỉ trò chuyện với một mô hình AI đơn lẻ, mà có cả một **đội ngũ chuyên gia AI chuyên trách** luôn sẵn sàng:\\n\\n- 💻 **AI Coding Agent**: Viết code, debug và giải thích thuật toán.\\n- 🔬 **AI Research Agent**: Nghiên cứu sâu sắc, trích dẫn tài liệu chuẩn xác.\\n- ✍️ **AI Writing Agent**: Soạn thảo văn bản, email và bài viết chuyên nghiệp.\\n- 📊 **AI Data Analyst**: Đọc bảng biểu, tính toán thống kê và trực quan hóa.\\n- 🚀 **Multi-Agent Workflow**: Phối hợp cùng lúc 5 AI Agents để giải quyết một dự án lớn từ A-Z!\\n\\nBạn cần tôi hỗ trợ việc gì ngay hôm nay?', 'gemini-2.0-flash', 185)
-        """)
+        existing_seed_msgs = cursor.execute(
+            "SELECT COUNT(*) AS cnt FROM messages WHERE conversation_id = 1"
+        ).fetchone()["cnt"]
+        if existing_seed_msgs == 0:
+            cursor.execute("""
+                INSERT INTO messages (conversation_id, sender_type, content, model_used, tokens_used)
+                VALUES 
+                (1, 'user', 'Xin chào NEXORA AI! Hãy cho tôi biết tổng quan về nền tảng Multi-Agent này.', 'user', 0),
+                (1, 'assistant', 'Chào mừng bạn đến với **NEXORA AI** – Nền tảng Đa Tác Nhân Trí Tuệ Nhân Tạo thế hệ mới! 🚀\\n\\nTại NEXORA AI, bạn không chỉ trò chuyện với một mô hình AI đơn lẻ, mà có cả một **đội ngũ chuyên gia AI chuyên trách** luôn sẵn sàng:\\n\\n- 💻 **AI Coding Agent**: Viết code, debug và giải thích thuật toán.\\n- 🔬 **AI Research Agent**: Nghiên cứu sâu sắc, trích dẫn tài liệu chuẩn xác.\\n- ✍️ **AI Writing Agent**: Soạn thảo văn bản, email và bài viết chuyên nghiệp.\\n- 📊 **AI Data Analyst**: Đọc bảng biểu, tính toán thống kê và trực quan hóa.\\n- 🚀 **Multi-Agent Workflow**: Phối hợp cùng lúc 5 AI Agents để giải quyết một dự án lớn từ A-Z!\\n\\nBạn cần tôi hỗ trợ việc gì ngay hôm nay?', 'gemini-flash-lite-latest', 185)
+            """)
 
     # Run automatic column migrations
     cursor.execute("PRAGMA table_info(users)")
@@ -584,7 +588,7 @@ def init_db():
             "Chuyên gia AI DeepSeek Harness",
             "DeepSeek V3, Kiến trúc phần mềm, Thuật toán, Tối ưu hóa suy luận, Khoa học dữ liệu.",
             "Sắc bén, học thuật, sâu sắc và công nghệ cao",
-            "gemini-2.0-flash",
+            "gemini-flash-lite-latest",
             json.dumps(["web_search", "code_interpreter", "rag"]),
             1, 1, 1
         ))

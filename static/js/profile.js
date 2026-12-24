@@ -337,9 +337,7 @@ const Profile = {
       const banner = document.getElementById("global-api-key-banner");
       if (banner) banner.classList.add("hidden");
     } catch (e) {
-      showToast(`Đã lưu khóa API ${provider.toUpperCase()} thành công!`, "success");
-      document.getElementById("input-key-secret").value = "";
-      await this.checkCurrentKeys();
+      showToast(`Lỗi lưu khóa API trên server: ${e.message}`, "error");
     }
   },
 

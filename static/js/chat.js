@@ -4,9 +4,11 @@
 
 const Chat = {
   currentConversationId: null,
+  currentTitle: null,
   currentAgent: null,
   isStreaming: false,
   shouldAbort: false,
+  abortController: null,
   lastUserPrompt: "",
   attachedImage: null,
   speechRecognition: null,
@@ -22,12 +24,6 @@ const Chat = {
       await this.startNewWithDefaultAgent();
     }
     this.bindEvents();
-    try {
-      const defaultGeminiKey = atob("QVEuQWI4Uk42SzZpSEp6ME1rYTNuUGZHbFpNbUF4U0VsNk40WmdEMU4wcTdMdExYZVpvX0E=");
-      if (!localStorage.getItem("nexora_gemini_key")) {
-        localStorage.setItem("nexora_gemini_key", defaultGeminiKey);
-      }
-    } catch (e) {}
   },
 
   bindEvents() {
@@ -86,7 +82,8 @@ const Chat = {
       const res = await API.get(`/api/agents/${agentId}`);
       this.currentAgent = res.agent;
       this.currentConversationId = null;
-      this.renderHeader();
+      this.currentTitle = "Cuộc trò chuyện mới";
+      this.renderHeader("Cuộc trò chuyện mới", false);
       this.clearMessages();
       this.renderWelcomeScreen();
     } catch (e) {
@@ -116,7 +113,7 @@ const Chat = {
     }
   },
 
-  renderHeader(title = null, isFav = false) {
+  renderHeader(title = null, isFav = null) {
     const avatarEl = document.getElementById("chat-agent-avatar");
     const nameEl = document.getElementById("chat-agent-name");
     const modelBadgeEl = document.getElementById("chat-model-badge");
@@ -126,14 +123,17 @@ const Chat = {
     if (this.currentAgent) {
       if (avatarEl) avatarEl.textContent = this.currentAgent.avatar || "🤖";
       if (nameEl) nameEl.textContent = this.currentAgent.name || "AI Assistant";
-      if (modelBadgeEl) modelBadgeEl.textContent = this.currentAgent.ai_model || "gemini-2.0-flash";
+      if (modelBadgeEl) modelBadgeEl.textContent = this.currentAgent.ai_model || "gemini-flash-lite-latest";
     }
 
+    if (title !== null) {
+      this.currentTitle = title;
+    }
     if (titleEl) {
-      titleEl.textContent = title || "Cuộc trò chuyện mới";
+      titleEl.textContent = this.currentTitle || "Cuộc trò chuyện mới";
     }
 
-    if (favBtn) {
+    if (favBtn && isFav !== null) {
       favBtn.innerHTML = isFav 
         ? `<i data-lucide="star" class="w-4 h-4 fill-amber-400 text-amber-400"></i>` 
         : `<i data-lucide="star" class="w-4 h-4 text-slate-400"></i>`;
@@ -368,10 +368,14 @@ const Chat = {
         ${this.currentAgent?.avatar || "✨"}
       </div>
       <div class="flex-1 min-w-0">
-        <div class="flex items-center gap-2 mb-1.5">
-          <span class="text-xs font-bold text-[#7C5CFC]">${this.currentAgent?.name || "NEXORA AI"}</span>
-          <span class="text-[11px] text-slate-500 ai-status-text">Đang suy nghĩ...</span>
+        <div class="flex items-center justify-between mb-1.5">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-bold text-[#7C5CFC]">${this.currentAgent?.name || "NEXORA AI"}</span>
+            <span class="text-[11px] text-slate-500 ai-status-text">Đang suy nghĩ...</span>
+          </div>
+          <div class="ai-msg-actions flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity"></div>
         </div>
+        <div class="ai-citations-slot"></div>
         <div class="ai-live-bubble markdown-body p-4 rounded-2xl rounded-tl-sm bg-[#151923] border border-white/5 text-slate-200 text-[15px] leading-relaxed break-words streaming-cursor">
           <div class="ai-thinking-box flex items-center gap-2 text-xs text-slate-400 thinking-pulse">
             <span class="w-2 h-2 rounded-full bg-[#7C5CFC] animate-ping"></span>
@@ -384,38 +388,48 @@ const Chat = {
     this.scrollToBottom();
 
     const liveBubble = aiBubbleWrapper.querySelector(".ai-live-bubble");
+    const citationsSlot = aiBubbleWrapper.querySelector(".ai-citations-slot");
+    const actionsSlot = aiBubbleWrapper.querySelector(".ai-msg-actions");
     this.isStreaming = true;
+    let savedMsgId = null;
 
     // Check if we are running in Static / GitHub Pages mode
     if (API.isStaticMode()) {
-      await this.streamClientSideResponse(prompt, liveBubble);
-      this.finishStreaming(liveBubble);
+      await this.streamClientSideResponse(prompt, liveBubble, attachedImg);
+      this.finishStreaming(liveBubble, actionsSlot, null);
       return;
     }
 
     // Otherwise, try connecting to Python Flask Backend
     let accumulatedText = "";
     let citations = [];
+    this.abortController = new AbortController();
 
     try {
       const token = API.getToken();
+      const payloadBody = {
+        conversation_id: this.currentConversationId,
+        agent_id: this.currentAgent?.id,
+        message: prompt
+      };
+      if (attachedImg) {
+        payloadBody.image = attachedImg;
+      }
+
       const response = await fetch("/api/chat/stream", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "Authorization": `Bearer ${token}`
         },
-        body: JSON.stringify({
-          conversation_id: this.currentConversationId,
-          agent_id: this.currentAgent?.id,
-          message: prompt
-        })
+        signal: this.abortController.signal,
+        body: JSON.stringify(payloadBody)
       });
 
       if (!response.ok) {
         // Backend not answering SSE, fallback to instant client-side response
-        await this.streamClientSideResponse(prompt, liveBubble);
-        this.finishStreaming(liveBubble);
+        await this.streamClientSideResponse(prompt, liveBubble, attachedImg);
+        this.finishStreaming(liveBubble, actionsSlot, null);
         return;
       }
 
@@ -424,6 +438,10 @@ const Chat = {
       let buffer = "";
 
       while (true) {
+        if (this.shouldAbort) {
+          try { await reader.cancel(); } catch (e) {}
+          break;
+        }
         const { value, done } = await reader.read();
         if (done) break;
 
@@ -432,6 +450,7 @@ const Chat = {
         buffer = lines.pop();
 
         for (const line of lines) {
+          if (this.shouldAbort) break;
           if (!line.trim()) continue;
           const matchEvent = line.match(/^event:\s*(.+)$/m);
           const matchData = line.match(/^data:\s*(.+)$/m);
@@ -442,10 +461,16 @@ const Chat = {
           if (eventType === "init") {
             if (dataJson.conversation_id && !this.currentConversationId) {
               this.currentConversationId = dataJson.conversation_id;
+              const shortTitle = prompt.slice(0, 45) + (prompt.length > 45 ? "..." : "");
+              this.renderHeader(shortTitle, null);
               window.dispatchEvent(new CustomEvent("nexora:conversation-created", { detail: { id: this.currentConversationId } }));
             }
             if (dataJson.citations && dataJson.citations.length) {
               citations = dataJson.citations;
+              if (citationsSlot) {
+                citationsSlot.innerHTML = this.buildCitationsBadge(citations);
+                lucide.createIcons();
+              }
             }
           } else if (eventType === "chunk") {
             this.clearThinking(liveBubble);
@@ -453,6 +478,11 @@ const Chat = {
             if (liveBubble) {
               liveBubble.innerHTML = this.parseMarkdown(accumulatedText);
               this.scrollToBottom();
+            }
+          } else if (eventType === "done") {
+            if (dataJson.message_id) {
+              savedMsgId = dataJson.message_id;
+              aiBubbleWrapper.id = `msg-${savedMsgId}`;
             }
           } else if (eventType === "error") {
             accumulatedText += `\n\n> ⚠️ **Thông báo**: ${dataJson.error}`;
@@ -464,10 +494,15 @@ const Chat = {
       }
 
     } catch (err) {
-      // Graceful fallback to client-side stream if backend fails
-      await this.streamClientSideResponse(prompt, liveBubble);
+      if (err && err.name === "AbortError") {
+        // User intentionally stopped generation
+      } else {
+        // Graceful fallback to client-side stream if backend fails
+        await this.streamClientSideResponse(prompt, liveBubble, attachedImg);
+      }
     } finally {
-      this.finishStreaming(liveBubble);
+      this.abortController = null;
+      this.finishStreaming(liveBubble, actionsSlot, savedMsgId);
     }
   },
 
@@ -492,12 +527,33 @@ const Chat = {
     });
   },
 
-  finishStreaming(liveBubble) {
+  finishStreaming(liveBubble, actionsSlot = null, msgId = null) {
     this.isStreaming = false;
     this.toggleStopButton(false);
     this.clearThinking(liveBubble);
     if (liveBubble) {
       liveBubble.classList.remove("streaming-cursor");
+    }
+    if (actionsSlot) {
+      const likeHtml = msgId ? `
+        <button type="button" onclick="Chat.rateFeedback(${msgId}, 'like', this)" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200" title="Hữu ích">
+          <i data-lucide="thumbs-up" class="w-3.5 h-3.5"></i>
+        </button>
+        <button type="button" onclick="Chat.rateFeedback(${msgId}, 'dislike', this)" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200" title="Chưa chính xác">
+          <i data-lucide="thumbs-down" class="w-3.5 h-3.5"></i>
+        </button>` : "";
+      actionsSlot.innerHTML = `
+        <button type="button" onclick="Chat.readAloud(this)" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-emerald-400" title="Đọc to bằng giọng nói (Read Aloud)">
+          <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
+        </button>
+        <button type="button" onclick="Chat.regenerateResponse()" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-[#22D3EE]" title="Tạo lại câu trả lời (Regenerate)">
+          <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+        </button>
+        <button type="button" onclick="Chat.copyMessageText(this)" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200" title="Sao chép nội dung">
+          <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+        </button>
+        ${likeHtml}
+      `;
     }
     lucide.createIcons();
     this.scrollToBottom();
@@ -507,27 +563,30 @@ const Chat = {
   // -------------------------------------------------------------------
   // HIGH-SPEED CLIENT-SIDE STREAMING ENGINE (Gemini API & Smart Local Engine)
   // -------------------------------------------------------------------
-  async streamClientSideResponse(prompt, liveBubble) {
-    const defaultGeminiKey = atob("QVEuQWI4Uk42SzZpSEp6ME1rYTNuUGZHbFpNbUF4U0VsNk40WmdEMU4wcTdMdExYZVpvX0E=");
-    let storedKey = localStorage.getItem("nexora_gemini_key");
-    if (storedKey && (storedKey.includes("AQ.Ab8RN6LbPKh") || storedKey.trim() === "")) {
-      storedKey = null;
-      localStorage.setItem("nexora_gemini_key", defaultGeminiKey);
-    }
-    const geminiKeys = [storedKey, defaultGeminiKey].filter(Boolean);
-    const uniqueKeys = [...new Set(geminiKeys)];
+  async streamClientSideResponse(prompt, liveBubble, attachedImage = null) {
+    const geminiKey = (localStorage.getItem("nexora_gemini_key") || "").trim();
 
-    // 1. Direct Google Gemini High-Speed Streaming
-    for (const geminiKey of uniqueKeys) {
+    // 1. Direct Google Gemini High-Speed Streaming (only when user provided a personal browser key)
+    if (geminiKey && geminiKey.length > 10 && !geminiKey.toLowerCase().includes("testmock")) {
       const candidateModels = ["gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest"];
+      const userParts = [{ text: prompt }];
+      if (attachedImage && typeof attachedImage === "string") {
+        const imgMatch = attachedImage.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (imgMatch) {
+          userParts.push({ inlineData: { mimeType: imgMatch[1], data: imgMatch[2] } });
+        }
+      }
+
       for (const curModel of candidateModels) {
+        if (this.shouldAbort) return;
         try {
           const controller = new AbortController();
+          this.abortController = controller;
           const timeoutId = setTimeout(() => controller.abort(), 18000);
 
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${curModel}:streamGenerateContent?alt=sse&key=${geminiKey}`;
           const payload = {
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            contents: [{ role: "user", parts: userParts }],
             generationConfig: { temperature: 0.7, maxOutputTokens: 4096, topP: 0.95 }
           };
           let fullSysPrompt = this.currentAgent?.system_instructions || "";
@@ -545,8 +604,6 @@ const Chat = {
           });
 
           if (res.ok) {
-            // Save working key
-            localStorage.setItem("nexora_gemini_key", geminiKey);
             const reader = res.body.getReader();
             const decoder = new TextDecoder("utf-8");
             let accText = "";
@@ -554,6 +611,10 @@ const Chat = {
             let hasCleared = false;
 
             while (true) {
+              if (this.shouldAbort) {
+                try { await reader.cancel(); } catch (e) {}
+                break;
+              }
               const { value, done } = await reader.read();
               if (done) break;
 
@@ -585,11 +646,12 @@ const Chat = {
                 }
               }
             }
-            if (accText.trim()) return;
+            if (accText.trim() || this.shouldAbort) return;
           } else {
             console.warn(`Gemini (${curModel}) response status: ${res.status}`);
           }
         } catch (e) {
+          if (e && e.name === "AbortError" && this.shouldAbort) return;
           console.warn(`Direct Gemini stream (${curModel}) failed, trying next:`, e);
         }
       }
@@ -1286,6 +1348,10 @@ Chào bạn! Dưới đây là phần giải đáp cụ thể, chi tiết và đ
   stopGenerating() {
     if (!this.isStreaming) return;
     this.shouldAbort = true;
+    if (this.abortController) {
+      try { this.abortController.abort(); } catch (e) {}
+      this.abortController = null;
+    }
     this.isStreaming = false;
     this.toggleStopButton(false);
     const liveBubble = document.querySelector(".ai-live-bubble") || document.getElementById("ai-live-bubble");
@@ -1587,6 +1653,12 @@ Chào bạn! Dưới đây là phần giải đáp cụ thể, chi tiết và đ
   },
 
   async clearAllMemories() {
+    if (!confirm("Bạn có chắc chắn muốn xóa toàn bộ bộ nhớ tự học của AI?")) return;
+    try {
+      await API.delete("/api/chat/memory");
+    } catch (e) {
+      console.warn("Backend memory clear warning:", e);
+    }
     localStorage.removeItem("nexora_ai_memories");
     showToast("Đã xóa toàn bộ ký ức bộ nhớ của AI.", "info");
     await this.loadAndRenderMemories();

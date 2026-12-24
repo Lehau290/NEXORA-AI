@@ -66,7 +66,7 @@ const Admin = {
       this.chartInstance.destroy();
     }
 
-    const labels = distribution.length ? distribution.map(d => d.model) : ["gemini-2.0-flash", "gpt-4o", "claude-3-5-sonnet"];
+    const labels = distribution.length ? distribution.map(d => d.model) : ["gemini-flash-lite-latest", "gpt-4o", "claude-3-5-sonnet"];
     const counts = distribution.length ? distribution.map(d => d.count) : [85, 30, 15];
 
     this.chartInstance = new Chart(canvas, {
@@ -224,7 +224,7 @@ const Admin = {
       site_name: document.getElementById("setting-site_name")?.value || "NEXORA AI",
       site_tagline: document.getElementById("setting-site_tagline")?.value || "",
       default_provider: document.getElementById("setting-default_provider")?.value || "gemini",
-      default_model: document.getElementById("setting-default_model")?.value || "gemini-2.0-flash",
+      default_model: document.getElementById("setting-default_model")?.value || "gemini-flash-lite-latest",
       max_daily_requests: document.getElementById("setting-max_daily_requests")?.value || "100"
     };
 

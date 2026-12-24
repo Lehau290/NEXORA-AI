@@ -112,7 +112,7 @@ const Studio = {
     const expertise = document.getElementById("agent-input-expertise")?.value.trim();
     const system_instructions = document.getElementById("agent-input-instructions")?.value.trim();
     const response_tone = document.getElementById("agent-input-tone")?.value.trim();
-    const ai_model = document.getElementById("agent-input-model")?.value || "gemini-2.0-flash";
+    const ai_model = document.getElementById("agent-input-model")?.value || "gemini-flash-lite-latest";
 
     const tools = [];
     if (document.getElementById("tool-web-search")?.checked) tools.push("web_search");
@@ -161,7 +161,7 @@ const Studio = {
     document.getElementById("agent-input-expertise").value = a.expertise || "";
     document.getElementById("agent-input-instructions").value = a.system_instructions || "";
     document.getElementById("agent-input-tone").value = a.response_tone || "";
-    document.getElementById("agent-input-model").value = a.ai_model || "gemini-2.0-flash";
+    document.getElementById("agent-input-model").value = a.ai_model || "gemini-flash-lite-latest";
 
     const tools = Array.isArray(a.tools_enabled) ? a.tools_enabled : [];
     document.getElementById("tool-web-search").checked = tools.includes("web_search");
@@ -208,6 +208,7 @@ const Studio = {
   async testAgentInSandbox() {
     const instructions = document.getElementById("agent-input-instructions")?.value.trim();
     const testPrompt = document.getElementById("agent-test-prompt")?.value.trim();
+    const aiModel = document.getElementById("agent-input-model")?.value || "gemini-flash-lite-latest";
     const outputEl = document.getElementById("agent-test-output");
 
     if (!instructions || !testPrompt) {
@@ -216,19 +217,26 @@ const Studio = {
     }
 
     if (outputEl) {
+      outputEl.classList.remove("hidden");
       outputEl.innerHTML = `<span class="text-xs text-slate-400 animate-pulse">AI đang phân tích câu hỏi trong sandbox...</span>`;
     }
 
     try {
-      // Direct call using temporary agent settings
-      const res = await API.post("/api/chat/stream", {
-        message: testPrompt
+      const res = await API.post("/api/agents/sandbox-test", {
+        system_instructions: instructions,
+        ai_model: aiModel,
+        prompt: testPrompt
       });
-      // Or fallback to test endpoint
+      if (outputEl) {
+        outputEl.innerHTML = `<div class="markdown-body text-xs text-slate-200 leading-relaxed">${Chat.parseMarkdown(res.response || "")}</div>`;
+        lucide.createIcons();
+      }
+      showToast("Chạy thử Agent trong Sandbox thành công!", "success");
     } catch (e) {
       if (outputEl) {
-        outputEl.innerHTML = `<span class="text-xs text-amber-400">${escapeHtml(e.message)}</span>`;
+        outputEl.innerHTML = `<span class="text-xs text-rose-400">Lỗi thử nghiệm: ${escapeHtml(e.message)}</span>`;
       }
+      showToast(e.message, "error");
     }
   }
 };

@@ -17,6 +17,8 @@ __pycache__/
 
 # Database temporary files
 *.db-journal
+*.db-wal
+*.db-shm
 *.sqlite3-journal
 
 # OS & Editor files

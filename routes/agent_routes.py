@@ -104,7 +104,7 @@ def create_agent():
     role_desc = data.get("role_desc", "Trợ lý AI chuyên môn").strip()
     expertise = data.get("expertise", "Chuyên môn tổng quát").strip()
     response_tone = data.get("response_tone", "Chuyên nghiệp và chi tiết").strip()
-    ai_model = data.get("ai_model", "gemini-2.0-flash").strip()
+    ai_model = data.get("ai_model", "gemini-flash-lite-latest").strip()
     tools_enabled = data.get("tools_enabled", ["rag"])
 
     if not name or not description or not system_instructions:
@@ -230,7 +230,12 @@ def duplicate_agent(agent_id: int):
         return jsonify({"success": False, "error": "Không tìm thấy Agent."}), 404
 
     new_name = f"{agent['name']} (Bản sao)"
-    new_slug = re.sub(r'[^a-z0-9]+', '-', new_name.lower()).strip('-') + f"-{g.current_user['id']}"
+    base_slug = re.sub(r'[^a-z0-9]+', '-', new_name.lower()).strip('-') + f"-{g.current_user['id']}"
+    new_slug = base_slug
+    suffix = 1
+    while cursor.execute("SELECT id FROM agents WHERE slug = ?", (new_slug,)).fetchone():
+        new_slug = f"{base_slug}-{suffix}"
+        suffix += 1
 
     cursor.execute("""
         INSERT INTO agents 
@@ -247,6 +252,53 @@ def duplicate_agent(agent_id: int):
 
     return jsonify({"success": True, "message": f"Đã nhân bản Agent thành công!", "new_agent_id": new_id})
 
+def _resolve_provider_for_model(user_id: int, ai_model: str):
+    prov_name = "gemini"
+    lower_m = (ai_model or "").lower()
+    if "gpt" in lower_m or "openai" in lower_m:
+        prov_name = "openai"
+    elif "claude" in lower_m or "anthropic" in lower_m:
+        prov_name = "anthropic"
+    elif "deepseek" in lower_m:
+        prov_name = "deepseek"
+
+    user_api_key = None
+    try:
+        conn = get_db()
+        row = conn.execute(
+            "SELECT api_key_encrypted FROM user_api_keys WHERE user_id = ? AND provider = ? AND is_active = 1",
+            (user_id, prov_name)
+        ).fetchone()
+        conn.close()
+        if row and row["api_key_encrypted"] and "testmock" not in row["api_key_encrypted"].lower() and len(row["api_key_encrypted"].strip()) > 10:
+            user_api_key = row["api_key_encrypted"].strip()
+    except Exception:
+        pass
+    return get_ai_provider(provider_name=prov_name, user_api_key=user_api_key)
+
+@agent_bp.route("/sandbox-test", methods=["POST"])
+@token_required
+def test_unsaved_agent_sandbox():
+    """Test custom agent instructions directly from Agent Studio before saving."""
+    data = request.get_json() or {}
+    system_instructions = data.get("system_instructions", "").strip()
+    test_prompt = data.get("prompt", "Hãy giới thiệu bản thân và cách bạn có thể giúp tôi.").strip()
+    ai_model = data.get("ai_model", "gemini-flash-lite-latest").strip()
+
+    if not system_instructions or not test_prompt:
+        return jsonify({"success": False, "error": "Vui lòng nhập hướng dẫn hệ thống và câu hỏi thử nghiệm."}), 400
+
+    provider = _resolve_provider_for_model(g.current_user["id"], ai_model)
+    try:
+        res = provider.generate(
+            prompt=test_prompt,
+            system_prompt=system_instructions,
+            model=ai_model
+        )
+        return jsonify({"success": True, "response": res["text"], "model": res.get("model", ai_model)})
+    except AIProviderException as e:
+        return jsonify({"success": False, "error": str(e), "code": e.code}), 400
+
 @agent_bp.route("/<int:agent_id>/test", methods=["POST"])
 @token_required
 def test_agent_sandbox(agent_id: int):
@@ -261,14 +313,14 @@ def test_agent_sandbox(agent_id: int):
     if not agent:
         return jsonify({"success": False, "error": "Không tìm thấy Agent."}), 404
 
-    provider = get_ai_provider()
+    provider = _resolve_provider_for_model(g.current_user["id"], agent["ai_model"])
     try:
         res = provider.generate(
             prompt=test_prompt,
             system_prompt=agent["system_instructions"],
             model=agent["ai_model"]
         )
-        return jsonify({"success": True, "response": res["text"]})
+        return jsonify({"success": True, "response": res["text"], "model": res.get("model", agent["ai_model"])})
     except AIProviderException as e:
         return jsonify({"success": False, "error": str(e), "code": e.code}), 400
 

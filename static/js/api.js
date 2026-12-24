@@ -132,7 +132,7 @@ const API = {
         site_name: "NEXORA AI",
         tagline: "One Platform. Multiple AI Agents. Infinite Possibilities.",
         default_provider: "gemini",
-        default_model: "gemini-2.0-flash",
+        default_model: "gemini-flash-lite-latest",
         keys_configured: {
           gemini: hasGemini,
           openai: hasOpenai,
@@ -284,49 +284,49 @@ const API = {
           id: 1, name: "AI General Assistant", slug: "general-assistant", avatar: "✨",
           description: "Trợ lý trí tuệ nhân tạo toàn diện hàng đầu. Giải đáp mọi thắc mắc, phân tích logic và hỗ trợ công việc thường ngày.",
           category_slug: "general", category_name: "Tổng quát", role_desc: "Trợ lý đa năng toàn diện",
-          expertise: "Tư duy phân tích, lập kế hoạch, kiến thức tổng hợp", ai_model: "gemini-2.0-flash", is_favorite: 1
+          expertise: "Tư duy phân tích, lập kế hoạch, kiến thức tổng hợp", ai_model: "gemini-flash-lite-latest", is_favorite: 1
         },
         {
           id: 2, name: "AI Coding Agent", slug: "coding-agent", avatar: "💻",
           description: "Kỹ sư phần mềm AI cấp cao. Viết mã sạch (Clean Code), gỡ lỗi thần tốc và giải thích thuật toán đa ngôn ngữ.",
           category_slug: "programming", category_name: "Lập trình", role_desc: "Chuyên gia phát triển phần mềm",
-          expertise: "Python, JavaScript, TypeScript, Go, Rust, SQL, Docker", ai_model: "gemini-2.0-flash", is_favorite: 1
+          expertise: "Python, JavaScript, TypeScript, Go, Rust, SQL, Docker", ai_model: "gemini-flash-lite-latest", is_favorite: 1
         },
         {
           id: 3, name: "AI Research Agent", slug: "research-agent", avatar: "🔬",
           description: "Nhà nghiên cứu khoa học chuyên sâu. Khám phá tài liệu, phân tích dữ kiện và luôn trích dẫn nguồn kiểm chứng rõ ràng.",
           category_slug: "research", category_name: "Nghiên cứu", role_desc: "Nhà nghiên cứu học thuật",
-          expertise: "Phân tích tài liệu chuyên sâu, xác thực dữ liệu, tổng quan thị trường", ai_model: "gemini-2.0-flash"
+          expertise: "Phân tích tài liệu chuyên sâu, xác thực dữ liệu, tổng quan thị trường", ai_model: "gemini-flash-lite-latest"
         },
         {
           id: 4, name: "AI Writing Agent", slug: "writing-agent", avatar: "✍️",
           description: "Bậc thầy ngôn từ và sáng tạo nội dung. Soạn thảo email doanh nghiệp, viết bài SEO và định hình phong cách viết ấn tượng.",
           category_slug: "writing", category_name: "Viết lách", role_desc: "Chuyên gia sáng tạo nội dung",
-          expertise: "Copywriting, Email doanh nghiệp, Báo cáo quản trị, SEO Content", ai_model: "gemini-2.0-flash"
+          expertise: "Copywriting, Email doanh nghiệp, Báo cáo quản trị, SEO Content", ai_model: "gemini-flash-lite-latest"
         },
         {
           id: 5, name: "AI Study Agent", slug: "study-agent", avatar: "🎓",
           description: "Gia sư trí tuệ nhân tạo tận tâm. Đơn giản hóa kiến thức phức tạp bằng phương pháp Feynman và tạo câu hỏi trắc nghiệm.",
           category_slug: "education", category_name: "Học tập", role_desc: "Cố vấn giáo dục và gia sư cá nhân",
-          expertise: "Phương pháp Feynman, Giải bài tập, Tạo đề ôn thi, Lộ trình tự học", ai_model: "gemini-2.0-flash"
+          expertise: "Phương pháp Feynman, Giải bài tập, Tạo đề ôn thi, Lộ trình tự học", ai_model: "gemini-flash-lite-latest"
         },
         {
           id: 6, name: "AI Data Analyst", slug: "data-analyst", avatar: "📊",
           description: "Chuyên viên phân tích dữ liệu và thống kê. Đọc hiểu file CSV, Excel, bóc tách insight kinh doanh và đề xuất biểu đồ trực quan.",
           category_slug: "analytics", category_name: "Phân tích dữ liệu", role_desc: "Chuyên gia phân tích dữ liệu & BI",
-          expertise: "Phân tích CSV/Excel, Thống kê mô tả, Mô hình tài chính, ROI", ai_model: "gemini-2.0-flash"
+          expertise: "Phân tích CSV/Excel, Thống kê mô tả, Mô hình tài chính, ROI", ai_model: "gemini-flash-lite-latest"
         },
         {
           id: 7, name: "AI Translator", slug: "translator-agent", avatar: "🌐",
           description: "Chuyên gia ngôn ngữ học và dịch thuật đa ngữ. Chuyển ngữ chuẩn văn phong bản địa, dịch tài liệu chuyên ngành.",
           category_slug: "translation", category_name: "Dịch thuật", role_desc: "Chuyên gia ngôn ngữ & dịch thuật",
-          expertise: "Dịch thuật Anh - Việt, Nhật, Hàn, Trung; Thuật ngữ chuyên ngành", ai_model: "gemini-2.0-flash"
+          expertise: "Dịch thuật Anh - Việt, Nhật, Hàn, Trung; Thuật ngữ chuyên ngành", ai_model: "gemini-flash-lite-latest"
         },
         {
           id: 8, name: "AI Marketing Agent", slug: "marketing-agent", avatar: "🚀",
           description: "Chiến lược gia tiếp thị & tăng trưởng số. Lập kế hoạch Go-To-Market, định vị thương hiệu và tối ưu hóa phễu khách hàng.",
           category_slug: "marketing", category_name: "Tiếp thị & Kinh doanh", role_desc: "Chiến lược gia Marketing & Tăng trưởng",
-          expertise: "Go-To-Market, Định vị USP, Phễu chuyển đổi, Content Viral", ai_model: "gemini-2.0-flash"
+          expertise: "Go-To-Market, Định vị USP, Phễu chuyển đổi, Content Viral", ai_model: "gemini-flash-lite-latest"
         }
       ];
 
@@ -348,7 +348,7 @@ const API = {
           success: true,
           conversation: {
             id: 1, agent_id: 1, agent_name: "AI General Assistant", agent_avatar: "✨",
-            title: "Khám phá nền tảng Multi-Agent NEXORA AI", is_favorite: 1, ai_model: "gemini-2.0-flash"
+            title: "Khám phá nền tảng Multi-Agent NEXORA AI", is_favorite: 1, ai_model: "gemini-flash-lite-latest"
           },
           messages: [
             { id: 1, sender_type: "user", content: "Xin chào NEXORA AI!", created_at: "Hôm nay" },
@@ -446,11 +446,11 @@ const API = {
           total_tokens: 38400
         },
         recent_logs: [
-          { username: "letrunghau", action_type: "chat", model: "gemini-2.0-flash", tokens_out: 420, created_at: "Vừa xong" },
-          { username: "baongoc", action_type: "workflow", model: "gemini-2.0-flash", tokens_out: 1250, created_at: "5 phút trước" }
+          { username: "letrunghau", action_type: "chat", model: "gemini-flash-lite-latest", tokens_out: 420, created_at: "Vừa xong" },
+          { username: "baongoc", action_type: "workflow", model: "gemini-flash-lite-latest", tokens_out: 1250, created_at: "5 phút trước" }
         ],
         model_distribution: [
-          { model: "gemini-2.0-flash", count: 85 },
+          { model: "gemini-flash-lite-latest", count: 85 },
           { model: "gpt-4o", count: 30 },
           { model: "claude-3-5-sonnet", count: 15 }
         ]

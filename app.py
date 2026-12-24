@@ -49,6 +49,10 @@ def create_app():
     def index():
         return render_template("index.html")
 
+    @app.route("/favicon.ico")
+    def favicon():
+        return "", 204
+
     # System Status & Health Check
     @app.route("/api/system/status", methods=["GET"])
     def system_status():
@@ -85,8 +89,7 @@ def create_app():
             "default_provider": settings_map.get("default_provider", "gemini"),
             "default_model": settings_map.get("default_model", "gemini-flash-lite-latest"),
             "keys_configured": keys_status,
-            "has_active_ai_key": any(keys_status.values()),
-            "active_gemini_key": Config.GEMINI_API_KEY
+            "has_active_ai_key": any(keys_status.values())
         })
 
     # Save User / Admin Custom API Key

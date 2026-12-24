@@ -232,6 +232,7 @@ def stream_chat():
     conv_id = data.get("conversation_id")
     user_prompt = data.get("message", "").strip()
     agent_id = data.get("agent_id")
+    image_data = data.get("image")
     user_id = g.current_user["id"]
 
     if not user_prompt:
@@ -299,7 +300,23 @@ def stream_chat():
     # 3. Retrieve RAG context from uploaded knowledge docs
     rag_context, citations = RAGService.build_rag_context(user_prompt, user_id, conv["agent_id"])
 
+    # 3.1 Retrieve Continuous AI Memories for personalization
+    memory_rows = cursor.execute("""
+        SELECT topic, content FROM ai_memories
+        WHERE user_id = ?
+        ORDER BY id DESC LIMIT 10
+    """, (user_id,)).fetchall()
+    memory_context = ""
+    if memory_rows:
+        mem_lines = [f"- [{m['topic']}]: {m['content']}" for m in memory_rows]
+        memory_context = (
+            "[BỘ NHỚ DÀI HẠN CỦA AI VỀ NGƯỜI DÙNG - HÃY ÁP DỤNG ĐỂ CÁ NHÂN HÓA PHẢN HỒI]:\n"
+            + "\n".join(mem_lines)
+        )
+
     system_prompt = conv["system_instructions"]
+    if memory_context:
+        system_prompt = f"{system_prompt}\n\n{memory_context}"
     if rag_context:
         system_prompt = f"{system_prompt}\n\n{rag_context}"
 
@@ -316,32 +333,48 @@ def stream_chat():
         try:
             # Determine appropriate provider based on model
             prov_name = "gemini"
-            if "gpt" in agent_model.lower() or "openai" in agent_model.lower():
+            effective_model = agent_model
+            lower_model = (agent_model or "").lower()
+            if "gpt" in lower_model or "openai" in lower_model:
                 prov_name = "openai"
-            elif "claude" in agent_model.lower() or "anthropic" in agent_model.lower():
+            elif "claude" in lower_model or "anthropic" in lower_model:
                 prov_name = "anthropic"
-            elif "deepseek" in agent_model.lower():
+            elif "deepseek" in lower_model:
                 prov_name = "deepseek"
 
-            # Check user personal API key from user_api_keys table
+            # Check user personal API key for the requested provider
             user_api_key = None
             try:
+                from ai_service import check_available_keys
+                env_keys = check_available_keys()
                 db_k = get_db()
-                k_row = db_k.execute("SELECT api_key_encrypted FROM user_api_keys WHERE user_id = ? AND provider = ? AND is_active = 1", (user_id, prov_name)).fetchone()
-                if not k_row:
-                    k_row = db_k.execute("SELECT provider, api_key_encrypted FROM user_api_keys WHERE user_id = ? AND is_active = 1 LIMIT 1", (user_id,)).fetchone()
-                    if k_row:
-                        prov_name = k_row["provider"]
+                k_row = db_k.execute(
+                    "SELECT api_key_encrypted FROM user_api_keys WHERE user_id = ? AND provider = ? AND is_active = 1",
+                    (user_id, prov_name)
+                ).fetchone()
                 if k_row:
                     raw_k = k_row["api_key_encrypted"]
                     if raw_k and "testmock" not in raw_k.lower() and len(raw_k.strip()) > 10:
                         user_api_key = raw_k.strip()
+                elif not env_keys.get(prov_name):
+                    # Requested provider has no env key and no user key -> fallback to another active key
+                    alt_row = db_k.execute(
+                        "SELECT provider, api_key_encrypted FROM user_api_keys WHERE user_id = ? AND is_active = 1 LIMIT 1",
+                        (user_id,)
+                    ).fetchone()
+                    if alt_row and alt_row["api_key_encrypted"] and "testmock" not in alt_row["api_key_encrypted"].lower() and len(alt_row["api_key_encrypted"].strip()) > 10:
+                        prov_name = alt_row["provider"]
+                        user_api_key = alt_row["api_key_encrypted"].strip()
+                        effective_model = None
+                    elif env_keys.get("gemini"):
+                        prov_name = "gemini"
+                        effective_model = None
                 db_k.close()
             except Exception:
                 pass
 
             provider = get_ai_provider(provider_name=prov_name, user_api_key=user_api_key)
-            for chunk in provider.stream_generate(history, system_prompt=system_prompt, model=agent_model):
+            for chunk in provider.stream_generate(history, system_prompt=system_prompt, model=effective_model, image_data=image_data):
                 full_response_parts.append(chunk)
                 yield f"event: chunk\ndata: {json.dumps({'text': chunk})}\n\n"
 
@@ -400,8 +433,19 @@ def stream_chat():
 def message_feedback(msg_id: int):
     data = request.get_json() or {}
     feedback = data.get("feedback")  # 'like', 'dislike', or None
+    if feedback not in ("like", "dislike", None):
+        return jsonify({"success": False, "error": "Giá trị đánh giá không hợp lệ."}), 400
 
     conn = get_db()
+    row = conn.execute("""
+        SELECT m.id FROM messages m
+        JOIN conversations c ON m.conversation_id = c.id
+        WHERE m.id = ? AND c.user_id = ?
+    """, (msg_id, g.current_user["id"])).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"success": False, "error": "Không tìm thấy tin nhắn hoặc bạn không có quyền thao tác."}), 404
+
     conn.execute("UPDATE messages SET feedback = ? WHERE id = ?", (feedback, msg_id))
     conn.commit()
     conn.close()
@@ -412,6 +456,15 @@ def message_feedback(msg_id: int):
 @token_required
 def delete_message(msg_id: int):
     conn = get_db()
+    row = conn.execute("""
+        SELECT m.id FROM messages m
+        JOIN conversations c ON m.conversation_id = c.id
+        WHERE m.id = ? AND c.user_id = ?
+    """, (msg_id, g.current_user["id"])).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"success": False, "error": "Không tìm thấy tin nhắn hoặc bạn không có quyền xóa."}), 404
+
     conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
     conn.commit()
     conn.close()
@@ -462,4 +515,13 @@ def delete_user_memory(mem_id: int):
     conn.commit()
     conn.close()
     return jsonify({"success": True, "message": "Đã xóa ký ức khỏi bộ nhớ AI."})
+
+@chat_bp.route("/memory", methods=["DELETE"])
+@token_required
+def clear_user_memories():
+    conn = get_db()
+    conn.execute("DELETE FROM ai_memories WHERE user_id = ?", (g.current_user["id"],))
+    conn.commit()
+    conn.close()
+    return jsonify({"success": True, "message": "Đã xóa toàn bộ ký ức khỏi bộ nhớ AI."})
 
