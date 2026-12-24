@@ -473,7 +473,8 @@ const Chat = {
         conversation_id: this.currentConversationId,
         agent_id: this.currentAgent?.id,
         message: effectivePrompt,
-        web_search: webSearchFlag
+        web_search: webSearchFlag,
+        voice_mode: !!options.voiceMode
       };
       if (attachedImg) {
         payloadBody.image = attachedImg;
@@ -581,7 +582,7 @@ const Chat = {
     if (!this.currentAgent) {
       await this.startNewWithDefaultAgent();
     }
-    return this.sendMessage({ overridePrompt: prompt, onChunk, onCitations, skipSiriSkills, forceWebSearch });
+    return this.sendMessage({ overridePrompt: prompt, onChunk, onCitations, skipSiriSkills, forceWebSearch, voiceMode: true });
   },
 
   clearThinking(liveBubble) {
@@ -1257,24 +1258,11 @@ ORDER BY total_spent DESC;
 
     // --- 7. GREETINGS & INTRODUCTIONS ---
     if (p.includes("trả lời") || p.includes("có thể") || p.includes("giúp") || p.includes("chào") || p.includes("hello") || p.includes("hi")) {
-      return `**Chào bạn! Tôi hoàn toàn sẵn sàng hỗ trợ và trả lời mọi câu hỏi của bạn.** 🚀\n\nTôi là **${agent.name}** – trợ lý trí tuệ nhân tạo chuyên trách thuộc nền tảng **NEXORA AI** (*${agent.role_desc}*).\n\n### Những năng lực tôi có thể phục vụ bạn ngay lập tức:\n1. 💻 **Lập trình & Kỹ thuật**: Viết code, debug, giải thuật (C++, Python, JS, TypeScript, Java, SQL, Rust).\n2. 🧠 **Tự học & Ghi nhớ**: Tự động học sở thích, thói quen và kiến thức bạn chia sẻ để ngày càng thông minh hơn.\n3. ✍️ **Soạn thảo & Biên tập**: Viết bài thuyết trình, email doanh nghiệp, làm thơ, tiểu luận, kế hoạch kinh doanh.\n4. 📐 **Toán & Khoa học**: Giải đáp công thức, đạo hàm, tích phân, định lý khoa học.\n5. 🚀 **Hệ thống Multi-Agent Workflow**: Phối hợp cùng lúc nhiều chuyên gia AI để hoàn thành dự án phức tạp.\n\nHãy nhắn cho tôi câu hỏi hoặc nhiệm vụ bạn cần thực hiện nhé!`;
+      return `Dạ em có thể trả lời thẳng mọi câu hỏi của bạn: tra cứu thông tin trên Google, thời tiết, giá vàng, tỷ giá, giải toán, viết code, soạn bài thuyết trình, dịch thuật và điều khiển nhanh ứng dụng/báo thức/nhà thông minh. Bạn cứ hỏi trực tiếp câu cần nhé!`;
     }
 
-    // --- 8. SMART DIRECT EXPLANATION FOR ANY OTHER QUESTION ---
-    return `### 💡 Giải Đáp Chi Tiết: *"${escapeHtml(prompt)}"*
-
-Chào bạn! Dưới đây là phần giải đáp cụ thể, chi tiết và đầy đủ nhất cho yêu cầu của bạn:
-
-1. **Bản chất vấn đề & Cơ sở cốt lõi**:
-   - Yêu cầu của bạn về **"${escapeHtml(prompt)}"** liên quan đến cả lý thuyết nền tảng lẫn cách ứng dụng thực tế.
-   - Để đạt hiệu quả tối ưu, bạn cần phân định rõ mục tiêu cần đạt, các công cụ hỗ trợ và các bước tuần tự.
-
-2. **Các bước thực hiện chuẩn xác**:
-   - **Xác định phạm vi**: Đặt mục tiêu rõ ràng cho đầu ra mong muốn.
-   - **Triển khai từng phần**: Áp dụng công nghệ hoặc quy trình chuyên nghiệp để xử lý từng chi tiết.
-   - **Kiểm định & Tinh chỉnh**: Đánh giá kết quả thực tế và hoàn thiện sản phẩm cuối cùng.
-
-*Nếu bạn cần tôi viết tiếp nội dung chi tiết, đoạn code mẫu hoặc mở rộng thêm khía cạnh nào của chủ đề này, hãy cho tôi biết ngay nhé!*`;
+    // --- 8. CLEAR DIRECT NOTICE WHEN OFFLINE / NO API KEY ---
+    return `Hiện chưa kết nối được tới máy chủ Google Gemini (chưa có API Key). Bạn hãy vào mục **Hồ sơ & Cài đặt** nhập mã \`GEMINI_API_KEY\` để em trả lời thẳng, chính xác mọi câu hỏi nhé!`;
   },
 
     parseMarkdown(text) {

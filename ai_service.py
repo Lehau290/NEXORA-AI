@@ -420,37 +420,19 @@ class FreeUniversalAIProvider(BaseAIProvider):
         p = prompt.lower().strip()
         import math
         
-        # 1. Chào hỏi & Năng lực hệ thống NEXORA AI
-        if any(k in p for k in ("chào bạn", "xin chào", "hello", "hi ", "bạn là ai", "bạn có thể giúp", "giúp tôi những gì", "làm được gì", "giới thiệu bản thân", "nexora là gì")):
-            return """Xin chào bạn! Tôi là **NEXORA AI Assistant** — Trợ lý Trí tuệ Nhân tạo Đa tác vụ (Multi-Agent Platform).
-
-Rất vui được hỗ trợ bạn! Tôi được thiết kế để giải quyết toàn diện các yêu cầu trong học tập, công việc và nghiên cứu, bao gồm:
-
-1. 💻 **Lập trình & Kỹ thuật Phần mềm**:
-   - Viết mã nguồn chuẩn, tối ưu giải thuật trên hơn 20 ngôn ngữ (Python, C++, Java, JavaScript, TypeScript, C#, Go, Rust, SQL, HTML/CSS...).
-   - Tìm lỗi (debugging), tái cấu trúc (refactoring) và thiết kế kiến trúc phần mềm, REST API, Database.
-
-2. 🧠 **Trí tuệ Nhân tạo & Khoa học Dữ liệu**:
-   - Phân tích và hướng dẫn về Machine Learning, Deep Learning, LLMs, Computer Vision và NLP.
-   - Hỗ trợ xây dựng pipeline dữ liệu với Pandas, NumPy, Scikit-Learn và PyTorch.
-
-3. 📐 **Toán học, Khoa học & Tư duy Logic**:
-   - Tính toán biểu thức số học, giải phương trình bậc nhất, bậc hai, giải hệ phương trình.
-   - Phân tích đạo hàm, tích phân, hình học và các bài toán thuật toán $O(n \\log n)$.
-
-4. 📝 **Sáng tạo Nội dung & Ngôn ngữ**:
-   - Soạn thảo văn bản, viết bài văn biểu cảm, nghị luận xã hội, làm thơ lục bát, tóm tắt sách.
-   - Dịch thuật chính xác Anh - Việt, giải thích ngữ pháp và văn phong chuyên nghiệp.
-
-5. 🚀 **Khởi nghiệp & Tư vấn Kinh doanh**:
-   - Xây dựng mô hình Lean Canvas, kế hoạch kinh doanh cho sản phẩm công nghệ / AI.
-   - Chiến lược định giá, phễu marketing AIDA và kịch bản gọi vốn đầu tư (Pitch Deck).
-
-6. 📂 **Hỏi đáp Tài liệu RAG (Retrieval-Augmented Generation)**:
-   - Tra cứu trực tiếp nội dung từ các file tài liệu (PDF, Word, TXT) bạn tải lên hệ thống.
-
----
-*👉 Bạn đang cần giải quyết công việc hoặc có câu hỏi nào? Hãy gửi ngay cho tôi nhé, tôi luôn sẵn sàng hỗ trợ!*"""
+        # 1. Chào hỏi & Năng lực hệ thống NEXORA AI (trả lời thẳng, ngắn gọn, tự nhiên)
+        if any(k in p for k in (
+            "chào bạn", "xin chào", "hello", "hi ", "bạn là ai", "bạn có thể",
+            "trả lời những câu hỏi", "giúp tôi những gì", "làm được gì",
+            "giới thiệu bản thân", "nexora là gì"
+        )):
+            return (
+                "Dạ em có thể trả lời trực tiếp hầu hết mọi câu hỏi của bạn luôn ạ: "
+                "tra cứu thông tin mới trên Google (giá vàng, tin tức, tỷ giá, thời tiết), "
+                "giải toán, viết code (Python, C++, Web...), soạn văn bản, dịch thuật, "
+                "và điều khiển nhanh như mở ứng dụng, đặt báo thức, hẹn giờ, gọi điện, bật nhạc hay điều khiển nhà thông minh. "
+                "Bạn cứ hỏi thẳng câu bạn đang cần ngay bây giờ nhé!"
+            )
 
         # 2. Trí tuệ nhân tạo (AI / Machine Learning / Deep Learning / LLM)
         if any(k in p for k in ("trí tuệ nhân tạo", "trí tuệ nt", "machine learning", "deep learning", "học máy", "học sâu", "llm", "large language model", "generative ai", "ai là gì", "hỏi về trí tuệ", "tìm hiểu về ai", "ngành ai")):
@@ -790,31 +772,26 @@ Dưới đây là giải đáp chi tiết cho yêu cầu ngôn ngữ của bạn
 
 *Bạn muốn dịch đoạn văn nào hay cần luyện cấu trúc ngữ pháp nào khác, hãy gửi cho tôi nhé!*"""
 
-        # 10. Bộ Phân Tích Ý Nghĩa Phổ Quát (Universal Semantic Synthesizer)
-        # Trả lời chi tiết, logic, hữu ích cho BẤT KỲ câu hỏi nào khác của người dùng
-        words = re.findall(r"\w+", prompt)
-        key_terms = [w for w in words if len(w) > 2][:5]
-        terms_display = ", ".join(f"**{t}**" for t in key_terms) if key_terms else f"**{prompt}**"
-        
-        return f"""### 💡 Phân Tích & Giải Đáp Chi Tiết Về: {prompt}
+        # 10. Trả lời trực tiếp từ kết quả tìm kiếm Web / Wikipedia (TUYỆT ĐỐI không in dàn ý mẫu rập khuôn)
+        try:
+            from web_search_service import WebSearchService
+            web_hits = [
+                h for h in WebSearchService.search(prompt, max_results=5, fetch_top_page=False)
+                if "wiktionary.org" not in (h.get("url") or "").lower()
+            ]
+            if web_hits:
+                top = web_hits[0]
+                body = (top.get("snippet") or top.get("title") or "").strip()
+                if len(body) > 360:
+                    body = body[:360].rsplit(" ", 1)[0] + "..."
+                return f"{body} *(Nguồn: {top.get('source', 'Web')})*"
+        except Exception:
+            pass
 
-Chào bạn! Dưới đây là câu trả lời toàn diện và phân tích logic cho vấn đề bạn đang quan tâm:
-
----
-
-#### 1. Bản Chất & Khái Niệm Trọng Tâm
-Về vấn đề liên quan đến {terms_display}:
-- Đây là chủ đề mang tính ứng dụng cao và thu hút nhiều sự quan tâm. Bản chất cốt lõi nằm ở việc hiểu rõ nguyên lý vận hành, từ đó áp dụng các phương pháp tối ưu nhất để đạt hiệu quả cao.
-- Khi tiếp cận, chúng ta cần phân tách thành các thành phần cụ thể: **nguyên nhân hình thành**, **các quy tắc then chốt** và **mục tiêu thực tiễn cần đạt**.
-
-#### 2. Các Bước Tiếp Cận & Giải Quyết Hiệu Quả
-1. **Nắm vững nguyên lý nền tảng**: Bắt đầu từ định nghĩa rõ ràng, xác định phạm vi và các biến số tác động trực tiếp.
-2. **Triển khai từng bước có hệ thống**: Chia nhỏ công việc thành các cột mốc cụ thể, ưu tiên giải quyết các nút thắt then chốt trước.
-3. **Đo lường & Tối ưu hóa**: Thường xuyên đánh giá kết quả thực tế, so sánh với mục tiêu ban đầu để điều chỉnh phương pháp kịp thời.
-
-#### 3. Lời Khuyên Hành Động
-- Nên kết hợp giữa việc nghiên cứu tài liệu lý thuyết và thực hành ứng dụng trực tiếp vào các tình huống thực tế.
-- Nếu bạn cần tôi làm rõ sâu hơn về một khía cạnh cụ thể, cung cấp mã nguồn, giải toán hay soạn thảo văn bản liên quan, hãy gửi thêm chi tiết cho tôi nhé!"""
+        return (
+            "Hiện server này chưa được gắn khóa **GEMINI_API_KEY** nên chưa thể suy luận câu trả lời trực tiếp cho câu hỏi này. "
+            "Bạn chỉ cần vào mục **Hồ sơ & Cài đặt** (hoặc mục **Environment** trên Render) dán mã `GEMINI_API_KEY` vào là em sẽ trả lời thẳng, chính xác mọi câu hỏi ngay ạ!"
+        )
 
     def stream_generate(self, messages: List[Dict[str, str]], system_prompt: str = "", model: str = None, **kwargs) -> Generator[str, None, None]:
         user_query = messages[-1]["content"] if messages else ""

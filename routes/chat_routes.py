@@ -235,6 +235,7 @@ def stream_chat():
     agent_id = data.get("agent_id")
     image_data = data.get("image")
     web_search_opt = data.get("web_search", "auto")  # True | False | "auto"
+    voice_mode = bool(data.get("voice_mode", False))
     user_id = g.current_user["id"]
 
     if not user_prompt:
@@ -329,6 +330,13 @@ def stream_chat():
         )
 
     system_prompt = conv["system_instructions"]
+    if voice_mode:
+        system_prompt += (
+            "\n\n[CHẾ ĐỘ TRỢ LÝ GIỌNG NÓI SIRI]: Hãy trả lời THẲNG VÀO CÂU HỎI, ngắn gọn, tự nhiên, "
+            "thân thiện và dễ thương bằng tiếng Việt (xưng 'em', gọi người dùng là 'bạn'). "
+            "TUYỆT ĐỐI KHÔNG viết tiêu đề rườm rà như 'Phân tích chi tiết', 'Tổng quan vấn đề', "
+            "KHÔNG mở bài dài dòng, đi thẳng vào đáp án chính xác luôn."
+        )
     if memory_context:
         system_prompt = f"{system_prompt}\n\n{memory_context}"
     if web_context:

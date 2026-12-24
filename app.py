@@ -87,6 +87,7 @@ def create_app():
         settings_map = {row["key"]: row["value"] for row in settings}
         conn.close()
 
+        real_key_active = any(v for k, v in keys_status.items() if k != "universal")
         return jsonify({
             "status": "online",
             "version": settings_map.get("system_version", "2.5.0-pro"),
@@ -95,7 +96,7 @@ def create_app():
             "default_provider": settings_map.get("default_provider", "gemini"),
             "default_model": settings_map.get("default_model", "gemini-flash-lite-latest"),
             "keys_configured": keys_status,
-            "has_active_ai_key": any(keys_status.values())
+            "has_active_ai_key": real_key_active
         })
 
     # Save User / Admin Custom API Key

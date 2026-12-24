@@ -591,6 +591,17 @@ const VoiceAssistant = {
     }, 220);
   },
 
+  dedupeTranscript(text) {
+    if (!text) return "";
+    // Remove duplicated consecutive 1-4 word phrases from mobile/Chrome interim speech recognition
+    let cleaned = text.replace(/\s+/g, " ").trim();
+    for (let n = 4; n >= 1; n--) {
+      const rx = new RegExp(`\\b((?:\\S+\\s+){${n - 1}}\\S+)\\s+\\1\\b`, "gi");
+      cleaned = cleaned.replace(rx, "$1");
+    }
+    return cleaned.trim();
+  },
+
   extractWakeWord(rawText) {
     if (!rawText) return { triggered: false, command: "" };
     for (const rx of this.wakeRegexList) {
@@ -685,6 +696,7 @@ const VoiceAssistant = {
           if (wakeCheck.triggered) {
             candidate = wakeCheck.command;
           }
+          candidate = this.dedupeTranscript(candidate);
 
           if (candidate) {
             this.activeCommandText = candidate;
