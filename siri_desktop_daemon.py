@@ -213,6 +213,8 @@ def preload_greeting():
             "Dạ em sẽ tắt máy tính sau 15 giây nữa ạ. Nếu đổi ý chủ nhân chỉ cần nói Hủy tắt máy nhé!",
             "Dạ em đã hủy lệnh tắt máy ngay lập tức cho chủ nhân rồi ạ!",
             "Dạ em đã bật sáng và đánh thức máy tính cho chủ nhân rồi ạ!",
+            "Dạ em đã mở TikTok cho chủ nhân lướt rồi ạ!",
+            "Dạ em đã đóng TikTok cho chủ nhân rồi ạ!",
         ]
         for phrase in common_phrases:
             try:
@@ -271,8 +273,8 @@ def send_windows_media_key(vk_code: int):
     ctypes.windll.user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
 
 
-def close_youtube_tab_or_stop_media() -> str:
-    """Close active YouTube browser tab cleanly (Ctrl+W) if open, otherwise stop/pause system media."""
+def close_youtube_tab_or_stop_media(site_keywords=("youtube", "tiktok")) -> str:
+    """Close active YouTube/TikTok browser tab cleanly (Ctrl+W) if open, otherwise stop/pause system media."""
     user32 = ctypes.windll.user32
     matched_hwnds = []
 
@@ -286,9 +288,9 @@ def close_youtube_tab_or_stop_media() -> str:
                 user32.GetWindowTextW(hwnd, buf, length + 1)
                 title = buf.value
                 low = title.lower()
-                # Strictly match ONLY a browser window currently displaying a YouTube tab
+                # Strictly match ONLY a browser window currently displaying a matching media tab
                 is_browser = any(b in low for b in ("chrome", "edge", "firefox", "brave", "opera", "cốc cốc", "coc coc"))
-                if is_browser and "youtube" in low:
+                if is_browser and any(kw in low for kw in site_keywords):
                     matched_hwnds.append((hwnd, title))
         return True
 
@@ -376,6 +378,7 @@ END_CHAT_PATTERNS = re.compile(
 DIRECT_MEDIA_CONTROL_RE = re.compile(
     r"^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*"
     r"(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|mở\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|"
+    r"(?:mở|xem|lướt|vào|bật|tắt|đóng)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|tik\s*tok|tích\s+tốc|tít\s+tốc|"
     r"tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|"
     r"tắt\s+nhạc|dừng\s+nhạc|tạm\s+dừng\s+nhạc|"
     r"(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|"
@@ -502,7 +505,11 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
                 set_windows_volume_percent(target_pct)
             return f"Dạ em đã chỉnh âm lượng về mức {target_pct} phần trăm rồi ạ."
 
-    # 4.5 Video & Music Playback Controls: Turn off / Close / Pause / Resume / Next / Previous
+    # 4.5 Video, TikTok & Music Playback Controls: Close / Stop / Pause / Resume / Next / Previous
+    if re.search(r"(tắt\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|đóng\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc))", p):
+        action = media_ctrl("close_tiktok") if media_ctrl else close_youtube_tab_or_stop_media(("tiktok",))
+        return "Dạ em đã đóng TikTok cho chủ nhân rồi ạ!"
+
     if re.search(r"(tắt\s+video|đóng\s+video|tắt\s+youtube|đóng\s+youtube|tắt\s+nhạc|dừng\s+hẳn\s+video|tắt\s+trình\s+phát|stop\s+video|close\s+video)", p):
         action = media_ctrl("close_video") if media_ctrl else close_youtube_tab_or_stop_media()
         if action == "closed_tab":
@@ -624,7 +631,7 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
         r"phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài)",
         p,
     )
-    if media_trigger:
+    if media_trigger and not re.search(r"(tik\s*tok|tích\s+tốc|tít\s+tốc)", p):
         if re.search(r"(radio|đài|vov|rfi)", p):
             open_fn("http://localhost:5000/#/siri")
             return "Dạ em đã mở hệ thống phát Radio trực tuyến trên NEXORA AI cho chủ nhân rồi ạ!"
@@ -658,6 +665,23 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
             return f"Dạ em đã mở YouTube tìm {title} cho chủ nhân ạ!"
         open_fn("https://www.youtube.com")
         return "Dạ em đã mở YouTube cho chủ nhân rồi ạ."
+
+    # 5.7 TikTok direct open & search ("TikTok", "mở TikTok", "lướt TikTok", "xem TikTok", "TikTok <từ khóa>", "tìm <từ khóa> trên TikTok")
+    if re.search(r"(tik\s*tok|tích\s+tốc|tít\s+tốc)", p):
+        tt_search = None
+        m_on = re.search(r"(?:tìm(?:\s+kiếm)?|xem|mở)\s+(.+?)\s+(?:trên|ở)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)", norm_cmd, re.I)
+        m_after = re.search(r"(?:tik\s*tok|tích\s+tốc|tít\s+tốc)\s+(?:tìm(?:\s+kiếm)?|xem|video|về|chủ\s+đề)?\s*(.+)$", norm_cmd, re.I)
+        if m_on:
+            tt_search = _clean_media_query(m_on.group(1))
+        elif m_after:
+            cand = _clean_media_query(m_after.group(1))
+            if cand and not re.match(r"^(?:đi|nhé|nha|ngay|luôn|với|nào|cho\s+tôi|giúp\s+tôi)$", cand, re.I):
+                tt_search = cand
+        if tt_search:
+            open_fn("https://www.tiktok.com/search?q=" + urllib.parse.quote(tt_search))
+            return f"Dạ em đã mở TikTok và tìm kiếm {tt_search} cho chủ nhân rồi ạ!"
+        open_fn("https://www.tiktok.com")
+        return "Dạ em đã mở TikTok cho chủ nhân lướt rồi ạ!"
 
     # 6. Open Apps / Websites directly on Windows
     if re.match(r"^(mở|vào|bật|khởi chạy)\s+", p):
@@ -868,7 +892,7 @@ def main():
                     log(f"[Seri trả lời]: {reply}")
                     speak_female(reply)
                     # If we just launched a YouTube video/song, return to standby so video audio doesn't trigger mic!
-                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower():
+                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower():
                         log("[Đã mở video/nhạc -> về chế độ chờ Hey Seri để không bị lẫn tiếng loa]")
                         in_conversation = False
                         continue
@@ -907,7 +931,7 @@ def main():
                 if reply:
                     log(f"[Seri trả lời]: {reply}")
                     speak_female(reply)
-                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower():
+                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower():
                         in_conversation = False
                         continue
                 conv_last_activity = time.time()

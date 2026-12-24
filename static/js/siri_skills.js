@@ -52,7 +52,7 @@ const SiriSkills = {
     { keys: ["youtube", "du túp", "yêu túp"], name: "YouTube", url: "https://www.youtube.com", searchUrl: "https://www.youtube.com/results?search_query=" },
     { keys: ["facebook", "phây búc", "fb"], name: "Facebook", url: "https://www.facebook.com" },
     { keys: ["zalo", "da lô"], name: "Zalo", url: "https://chat.zalo.me" },
-    { keys: ["tiktok", "tích tốc"], name: "TikTok", url: "https://www.tiktok.com" },
+    { keys: ["tiktok", "tik tok", "tích tốc", "tít tốc"], name: "TikTok", url: "https://www.tiktok.com", searchUrl: "https://www.tiktok.com/search?q=" },
     { keys: ["instagram", "insta"], name: "Instagram", url: "https://www.instagram.com" },
     { keys: ["gmail", "email", "thư điện tử"], name: "Gmail", url: "https://mail.google.com" },
     { keys: ["google maps", "bản đồ", "maps"], name: "Google Maps", url: "https://maps.google.com" },
@@ -553,6 +553,30 @@ const SiriSkills = {
       document.documentElement.classList.remove("light");
       localStorage.setItem("nexora_theme", "dark");
       return { handled: true, replyText: "🌙 Đã chuyển sang **Giao diện Tối (Dark Mode)**." };
+    }
+
+    // 1.55 Direct TikTok command ("TikTok", "mở TikTok", "xem TikTok", "lướt TikTok", "TikTok <từ khóa>", "tìm <từ khóa> trên TikTok")
+    if (/(tik\s*tok|tích\s+tốc|tít\s+tốc)/i.test(p)) {
+      let ttQuery = "";
+      const mOn = text.match(/(?:tìm(?:\s+kiếm)?|xem|mở)\s+(.+?)\s+(?:trên|ở)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)/i);
+      const mAfter = text.match(/(?:tik\s*tok|tích\s+tốc|tít\s+tốc)\s+(?:tìm(?:\s+kiếm)?|xem|video|về)?\s*(.+)$/i);
+      if (mOn) {
+        ttQuery = mOn[1].trim();
+      } else if (mAfter) {
+        const cand = mAfter[1].replace(/\s+(?:cho\s+tôi|giúp\s+tôi|đi|nhé|nha|ngay|luôn)$/i, "").trim();
+        if (cand && !/^(?:đi|nhé|nha|ngay|luôn|cho\s+tôi|giúp\s+tôi)$/i.test(cand)) ttQuery = cand;
+      }
+      const targetUrl = ttQuery ? `https://www.tiktok.com/search?q=${encodeURIComponent(ttQuery)}` : "https://www.tiktok.com";
+      window.open(targetUrl, "_blank", "noopener");
+      this.recordUsage("Mở TikTok", ttQuery ? `TikTok ${ttQuery.slice(0, 18)}` : "Mở TikTok");
+      return {
+        handled: true,
+        pauseFollowUp: true,
+        replyText: ttQuery
+          ? `🎵 Dạ em đã mở **TikTok** và tìm kiếm **"${ttQuery}"** cho chủ nhân rồi ạ!`
+          : "🎵 Dạ em đã mở **TikTok** cho chủ nhân lướt rồi ạ!",
+        cardHtml: this._actionLinkCard("🎵 TikTok", ttQuery ? `Tìm kiếm: ${ttQuery}` : "Trang chủ TikTok", targetUrl, "Mở TikTok")
+      };
     }
 
     // 1.6 Open Internal NEXORA Pages & External Apps (YouTube, Facebook, Zalo, ...)
