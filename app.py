@@ -20,6 +20,7 @@ from routes.workflow_routes import workflow_bp
 from routes.rag_routes import rag_bp
 from routes.admin_routes import admin_bp
 from routes.favorite_routes import fav_bp
+from routes.siri_routes import siri_bp
 
 def create_app():
     # Initialize DB tables & seed data
@@ -43,6 +44,7 @@ def create_app():
     app.register_blueprint(rag_bp, url_prefix="/api/knowledge")
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
     app.register_blueprint(fav_bp, url_prefix="/api/favorites")
+    app.register_blueprint(siri_bp, url_prefix="/api/siri")
 
     # Serve Main Application SPA
     @app.route("/")

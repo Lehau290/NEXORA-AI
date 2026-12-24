@@ -361,6 +361,29 @@ const Chat = {
     this.appendUserMessage(prompt, null, null, attachedImg);
     this.clearAttachment();
 
+    // 1.5 Type-to-Siri: check instant Siri device/utility/weather/smart-home commands when no image attached
+    let effectivePrompt = prompt;
+    if (!attachedImg && !options.skipSiriSkills && typeof SiriSkills !== "undefined") {
+      try {
+        const siriRes = await SiriSkills.tryHandleCommand(prompt);
+        if (siriRes && siriRes.handled) {
+          this.toggleStopButton(false);
+          this.appendAssistantMessage(siriRes.replyText || "");
+          if (siriRes.cardHtml) {
+            const bubbles = document.querySelectorAll("#chat-messages-container .markdown-body");
+            const lastB = bubbles[bubbles.length - 1];
+            if (lastB) lastB.insertAdjacentHTML("beforeend", siriRes.cardHtml);
+          }
+          return siriRes.replyText || "";
+        }
+        if (siriRes && siriRes.forwardToAI) {
+          effectivePrompt = siriRes.forwardToAI;
+        }
+      } catch (e) {
+        console.warn("Type-to-Siri check warning:", e);
+      }
+    }
+
     // 2. Append AI Thinking Aura Placeholder
     const container = document.getElementById("chat-messages-container");
     const aiBubbleWrapper = document.createElement("div");
@@ -412,7 +435,7 @@ const Chat = {
       const payloadBody = {
         conversation_id: this.currentConversationId,
         agent_id: this.currentAgent?.id,
-        message: prompt
+        message: effectivePrompt
       };
       if (attachedImg) {
         payloadBody.image = attachedImg;
@@ -513,11 +536,11 @@ const Chat = {
     return accumulatedText;
   },
 
-  async sendVoicePrompt(prompt, { onChunk } = {}) {
+  async sendVoicePrompt(prompt, { onChunk, skipSiriSkills = false } = {}) {
     if (!this.currentAgent) {
       await this.startNewWithDefaultAgent();
     }
-    return this.sendMessage({ overridePrompt: prompt, onChunk });
+    return this.sendMessage({ overridePrompt: prompt, onChunk, skipSiriSkills });
   },
 
   clearThinking(liveBubble) {

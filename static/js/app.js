@@ -319,7 +319,7 @@ const App = {
     const user = API.getUser();
 
     // Guard authenticated views
-    const protectedViews = ["#/dashboard", "#/chat", "#/workflows", "#/studio", "#/knowledge", "#/history", "#/profile", "#/admin"];
+    const protectedViews = ["#/dashboard", "#/chat", "#/siri", "#/workflows", "#/studio", "#/knowledge", "#/history", "#/profile", "#/admin"];
     if (protectedViews.includes(path) && !user) {
       openModal("auth-modal");
       this.switchAuthTab("login");
@@ -362,6 +362,10 @@ const App = {
         document.getElementById("view-chat")?.classList.remove("hidden");
         this.currentRoute = "chat";
         Chat.init(params.get("conv_id"), params.get("agent_id"));
+      } else if (path === "#/siri") {
+        document.getElementById("view-siri")?.classList.remove("hidden");
+        this.currentRoute = "siri";
+        if (typeof SiriSkills !== "undefined") SiriSkills.renderHub();
       } else if (path === "#/agents") {
         document.getElementById("view-agents")?.classList.remove("hidden");
         this.currentRoute = "agents";

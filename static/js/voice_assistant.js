@@ -301,6 +301,9 @@ const VoiceAssistant = {
       el.classList.add("flex");
     }
     this.syncControlsUI();
+    if (typeof SiriSkills !== "undefined") {
+      SiriSkills.renderSuggestionsOnOverlay();
+    }
     if (typeof lucide !== "undefined") lucide.createIcons();
   },
 
@@ -446,17 +449,18 @@ const VoiceAssistant = {
     el.innerHTML = `<span class="${isInterim ? "text-slate-300" : "text-white font-semibold"}">"${escapeHtml(text)}"</span>`;
   },
 
-  updateResponseUI(markdownText) {
+  updateResponseUI(markdownText, extraHtml = "") {
     const box = document.getElementById("siri-live-response-box");
     const content = document.getElementById("siri-live-response");
     if (!box || !content) return;
-    if (!markdownText) {
+    if (!markdownText && !extraHtml) {
       box.classList.add("hidden");
       content.innerHTML = "";
       return;
     }
     box.classList.remove("hidden");
-    content.innerHTML = typeof Chat !== "undefined" ? Chat.parseMarkdown(markdownText) : escapeHtml(markdownText);
+    const bodyHtml = typeof Chat !== "undefined" ? Chat.parseMarkdown(markdownText || "") : escapeHtml(markdownText || "");
+    content.innerHTML = bodyHtml + (extraHtml || "");
     box.scrollTop = box.scrollHeight;
   },
 
@@ -698,7 +702,40 @@ const VoiceAssistant = {
     this.updateTranscriptUI(cleanPrompt, false);
     this.updateResponseUI("✨ *Đang tổng hợp câu trả lời...*");
 
-    // Ensure chat view is initialized so messages persist in chat history
+    // 1. Check Siri Skills Engine FIRST (Device, Phone, Time, Weather, Smart Home, Music, Shortcuts)
+    let promptForAI = cleanPrompt;
+    if (typeof SiriSkills !== "undefined") {
+      try {
+        const skillRes = await SiriSkills.tryHandleCommand(cleanPrompt);
+        if (skillRes && skillRes.handled) {
+          this.updateResponseUI(skillRes.replyText || "", skillRes.cardHtml || "");
+          // Also mirror the voice action into Chat view if user is currently on Chat
+          if (typeof Chat !== "undefined" && (window.location.hash === "#/chat" || window.location.hash.startsWith("#/chat?"))) {
+            const welcome = document.querySelector("#chat-messages-container .text-center");
+            if (welcome) welcome.remove();
+            Chat.appendUserMessage(cleanPrompt);
+            Chat.appendAssistantMessage(skillRes.replyText || "");
+            if (skillRes.cardHtml) {
+              const lastBubble = document.querySelector("#chat-messages-container .markdown-body:last-of-type");
+              if (lastBubble) lastBubble.insertAdjacentHTML("beforeend", skillRes.cardHtml);
+            }
+          }
+          if (skillRes.replyText && this.autoSpeak) {
+            this.speakResponse(skillRes.replyText, () => this.afterReplyComplete());
+          } else {
+            this.afterReplyComplete();
+          }
+          return;
+        }
+        if (skillRes && skillRes.forwardToAI) {
+          promptForAI = skillRes.forwardToAI;
+        }
+      } catch (e) {
+        console.warn("SiriSkills handler error:", e);
+      }
+    }
+
+    // 2. Otherwise forward to NEXORA AI (Gemini / ChatGPT / RAG / AI Memory)
     if (window.location.hash !== "#/chat" && !window.location.hash.startsWith("#/chat?")) {
       window.location.hash = "#/chat";
       await new Promise(r => setTimeout(r, 350));
@@ -711,7 +748,8 @@ const VoiceAssistant = {
     }
 
     try {
-      const fullResponse = await Chat.sendVoicePrompt(cleanPrompt, {
+      const fullResponse = await Chat.sendVoicePrompt(promptForAI, {
+        skipSiriSkills: true,
         onChunk: (accText) => {
           if (this.isOverlayOpen()) {
             this.updateResponseUI(accText);
@@ -858,6 +896,7 @@ const VoiceAssistant = {
       utter.lang = this.lang;
       utter.rate = 1.04;
       utter.pitch = 1.0;
+      utter.volume = typeof SiriSkills !== "undefined" ? SiriSkills.volume : 1.0;
       if (voice) utter.voice = voice;
 
       utter.onend = () => speakNext();

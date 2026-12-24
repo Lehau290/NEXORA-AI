@@ -168,6 +168,10 @@
             <i data-lucide="message-square" class="w-4 h-4 text-[#22D3EE]"></i>
             <span>AI Chat Interface</span>
           </a>
+          <a href="#/siri" class="nav-item flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
+            <i data-lucide="audio-waveform" class="w-4 h-4 text-pink-400"></i>
+            <span>Siri & Nhà Thông Minh</span>
+          </a>
           <a href="#/agents" class="nav-item flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
             <i data-lucide="users" class="w-4 h-4 text-emerald-400"></i>
             <span>Thư Viện AI Agents</span>
@@ -1388,6 +1392,236 @@
         </div>
       </section>
 
+      <!-- ============================================================
+           TRANG 11: SIRI CONTROL CENTER & SMART HOME HUB
+           ============================================================ -->
+      <section id="view-siri" class="view-panel hidden p-6 sm:p-8 max-w-7xl mx-auto w-full view-transition space-y-6">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-[#7C5CFC]/20 to-pink-500/20 text-cyan-200 border border-[#22D3EE]/30 mb-2">
+              <i data-lucide="audio-waveform" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
+              <span>NEXORA SIRI OS • VOICE, SMART HOME & SHORTCUTS</span>
+            </div>
+            <h1 class="text-2xl sm:text-3xl font-extrabold gradient-text">Trung Tâm Điều Khiển Siri & Nhà Thông Minh</h1>
+            <p class="text-xs sm:text-sm text-slate-400 mt-1">Điều khiển thiết bị, gọi điện/nhắn tin, báo thức, thời tiết trực tiếp, nhà thông minh RGB/Matter, âm nhạc và phím tắt tự động bằng giọng nói.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" onclick="VoiceAssistant.activateDirectListening()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold shadow-lg flex items-center gap-2">
+              <i data-lucide="mic" class="w-4 h-4"></i>
+              <span>Nói Với Siri Ngay</span>
+            </button>
+            <button type="button" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-4 py-2.5 rounded-xl bg-slate-900 border border-[#22D3EE]/40 text-cyan-200 hover:bg-slate-800 text-xs font-bold flex items-center gap-2">
+              <i data-lucide="audio-waveform" class="w-4 h-4"></i>
+              <span>Bật/Tắt "Hey Siri"</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Quick Device Controls Bar (1. Điều khiển thiết bị & ứng dụng) -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+          <button type="button" onclick="SiriSkills.openCameraModal(false)" class="p-3.5 rounded-2xl bg-[#151923] hover:bg-slate-800/80 border border-white/10 text-left transition-all">
+            <div class="text-xl mb-1">📸</div>
+            <div class="text-xs font-bold text-white">Chụp Ảnh</div>
+            <div class="text-[10px] text-slate-400">Gửi AI phân tích</div>
+          </button>
+          <button type="button" onclick="SiriSkills.setFlashlight(!SiriSkills.flashlightOn)" class="p-3.5 rounded-2xl bg-[#151923] hover:bg-slate-800/80 border border-white/10 text-left transition-all">
+            <div class="text-xl mb-1">🔦</div>
+            <div class="text-xs font-bold text-white">Đèn Pin</div>
+            <div class="text-[10px] text-slate-400">Bật / tắt sáng tối đa</div>
+          </button>
+          <button type="button" onclick="VoiceAssistant.openOverlay(); VoiceAssistant.submitVoiceQuery('thời tiết hôm nay ở TP.HCM')" class="p-3.5 rounded-2xl bg-[#151923] hover:bg-slate-800/80 border border-white/10 text-left transition-all">
+            <div class="text-xl mb-1">⛅</div>
+            <div class="text-xs font-bold text-white">Thời Tiết Live</div>
+            <div class="text-[10px] text-slate-400">Dữ liệu thực tế</div>
+          </button>
+          <button type="button" onclick="window.open('https://www.youtube.com','_blank','noopener')" class="p-3.5 rounded-2xl bg-[#151923] hover:bg-slate-800/80 border border-white/10 text-left transition-all">
+            <div class="text-xl mb-1">▶️</div>
+            <div class="text-xs font-bold text-white">Mở YouTube</div>
+            <div class="text-[10px] text-slate-400">Hoặc nói "Mở YouTube"</div>
+          </button>
+          <button type="button" onclick="window.open('https://chat.zalo.me','_blank','noopener')" class="p-3.5 rounded-2xl bg-[#151923] hover:bg-slate-800/80 border border-white/10 text-left transition-all">
+            <div class="text-xl mb-1">💬</div>
+            <div class="text-xs font-bold text-white">Mở Zalo</div>
+            <div class="text-[10px] text-slate-400">Hoặc "Nhắn Zalo..."</div>
+          </button>
+          <button type="button" onclick="window.open('https://maps.google.com','_blank','noopener')" class="p-3.5 rounded-2xl bg-[#151923] hover:bg-slate-800/80 border border-white/10 text-left transition-all">
+            <div class="text-xl mb-1">🗺️</div>
+            <div class="text-xs font-bold text-white">Chỉ Đường</div>
+            <div class="text-[10px] text-slate-400">Google Maps</div>
+          </button>
+        </div>
+
+        <!-- Row 1: Smart Home + Entertainment & Shortcuts -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- 5. Smart Home Hub -->
+          <div class="lg:col-span-2 p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-4">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                <span>🏠</span>
+                <span>5. Điều Khiển Nhà Thông Minh (RGB / HomeKit / Matter Bridge)</span>
+              </h3>
+              <span class="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">Voice Ready</span>
+            </div>
+            <div id="siri-hub-smarthome" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+            <div class="pt-3 border-t border-white/5 flex flex-col sm:flex-row gap-2">
+              <input id="siri-smarthome-webhook" type="text" placeholder="URL Webhook Home Assistant / IFTTT / Matter (tùy chọn)..." class="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-slate-100">
+              <input id="siri-smarthome-token" type="password" placeholder="Bearer Token (tùy chọn)" class="sm:w-44 px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-slate-100">
+              <button type="button" onclick="SiriSkills.saveSmartHomeWebhook()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-[#7C5CFC] text-white text-xs font-bold transition-all">Lưu Cầu Nối</button>
+            </div>
+          </div>
+
+          <!-- 6. Entertainment / Music Player -->
+          <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 flex flex-col justify-between gap-4">
+            <div>
+              <h3 class="text-sm font-bold text-white mb-3 flex items-center gap-2">
+                <span>🎵</span>
+                <span>6. Giải Trí & Âm Nhạc</span>
+              </h3>
+              <div id="siri-hub-music-status" class="p-3.5 rounded-2xl bg-slate-900/80 border border-white/10 mb-3">
+                <div class="text-xs font-bold text-white">⏸️ Sẵn sàng phát nhạc</div>
+                <div class="text-[11px] text-cyan-300">NEXORA Studio</div>
+              </div>
+              <div class="flex items-center justify-center gap-2 mb-3">
+                <button type="button" onclick="SiriSkills.prevTrack()" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-bold">⏮️</button>
+                <button type="button" onclick="SiriSkills.musicState.playing ? SiriSkills.pauseMusic() : SiriSkills.playMusic()" class="px-5 py-2 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold">⏯️ Phát / Dừng</button>
+                <button type="button" onclick="SiriSkills.nextTrack()" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-bold">⏭️</button>
+              </div>
+              <div class="flex items-center gap-2 text-xs text-slate-400">
+                <span>🔊</span>
+                <input type="range" min="0" max="100" value="90" oninput="SiriSkills.setVolume(this.value/100)" class="flex-1 accent-[#22D3EE]">
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-2 pt-3 border-t border-white/5">
+              <a href="https://music.apple.com" target="_blank" rel="noopener" class="flex-1 text-center py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200 text-[11px] font-bold">🍎 Apple Music</a>
+              <a href="https://open.spotify.com" target="_blank" rel="noopener" class="flex-1 text-center py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 text-[11px] font-bold">🎧 Spotify</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Row 2: Time Management + Phone/Contacts -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- 3A. Alarms & Timers -->
+          <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <span>⏰</span>
+              <span>3. Báo Thức & Hẹn Giờ</span>
+            </h3>
+            <div class="flex gap-2">
+              <input id="siri-alarm-time" type="time" value="07:00" class="px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white">
+              <input id="siri-alarm-label" type="text" placeholder="Nhãn báo thức..." class="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white">
+              <button type="button" onclick="SiriSkills.quickAddAlarmFromHub()" class="px-3 py-2 rounded-xl bg-[#7C5CFC] text-white text-xs font-bold">+</button>
+            </div>
+            <div class="flex gap-1.5">
+              <button type="button" onclick="SiriSkills.addTimer(60, '1 phút'); showToast('⏱️ Đã đặt hẹn giờ 1 phút!','success')" class="flex-1 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/5 text-[11px] text-amber-300 font-semibold">⏱️ 1p</button>
+              <button type="button" onclick="SiriSkills.addTimer(300, '5 phút'); showToast('⏱️ Đã đặt hẹn giờ 5 phút!','success')" class="flex-1 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/5 text-[11px] text-amber-300 font-semibold">⏱️ 5p</button>
+              <button type="button" onclick="SiriSkills.addTimer(1500, 'Pomodoro 25 phút'); showToast('⏱️ Đã đặt Pomodoro 25 phút!','success')" class="flex-1 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/5 text-[11px] text-amber-300 font-semibold">⏱️ 25p</button>
+            </div>
+            <div id="siri-hub-alarms" class="space-y-2 max-h-44 overflow-y-auto"></div>
+          </div>
+
+          <!-- 3B. Reminders & Calendar -->
+          <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <span>📅</span>
+              <span>Lời Nhắc & Lịch Sự Kiện (.ICS)</span>
+            </h3>
+            <div class="flex gap-2">
+              <input id="siri-rem-text" type="text" placeholder="Thêm lời nhắc nhanh..." class="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white">
+              <button type="button" onclick="SiriSkills.quickAddReminderFromHub()" class="px-3 py-2 rounded-xl bg-[#22D3EE] text-slate-950 text-xs font-bold">Thêm</button>
+            </div>
+            <div id="siri-hub-reminders" class="space-y-2 max-h-52 overflow-y-auto"></div>
+          </div>
+
+          <!-- 2. Phone, FaceTime & Messaging Contacts -->
+          <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <span>📞</span>
+              <span>2. Gọi Điện, FaceTime & Nhắn Tin</span>
+            </h3>
+            <div class="flex gap-2">
+              <input id="siri-contact-name" type="text" placeholder="Tên..." class="w-24 px-2.5 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white">
+              <input id="siri-contact-phone" type="tel" placeholder="Số điện thoại..." class="flex-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white">
+              <button type="button" onclick="SiriSkills.quickAddContactFromHub()" class="px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 text-xs font-bold">+</button>
+            </div>
+            <div id="siri-hub-contacts" class="space-y-2 max-h-52 overflow-y-auto"></div>
+          </div>
+        </div>
+
+        <!-- Row 3: Advanced Siri Features (Shortcuts, Apple Intelligence, Settings) -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- Shortcuts -->
+          <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <span>⚡</span>
+              <span>Shortcuts (Chuỗi Thao Tác Tự Động)</span>
+            </h3>
+            <div id="siri-hub-shortcuts" class="space-y-2.5"></div>
+            <div class="pt-3 border-t border-white/5 space-y-2">
+              <input id="siri-new-shortcut-name" type="text" placeholder="Tên phím tắt mới (VD: Về nhà)..." class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white">
+              <input id="siri-new-shortcut-actions" type="text" placeholder="Các lệnh cách nhau bởi dấu ; (VD: bật đèn phòng khách; phát nhạc lofi)" class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white">
+              <button type="button" onclick="SiriSkills.addCustomShortcut()" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-[#7C5CFC] text-white text-xs font-bold transition-all">+ Tạo Phím Tắt Mới</button>
+            </div>
+          </div>
+
+          <!-- Apple Intelligence / NEXORA Writing Tools -->
+          <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-3">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <span>✨</span>
+              <span>Apple / NEXORA Intelligence (Writing Tools)</span>
+            </h3>
+            <textarea id="siri-apple-intel-input" rows="4" placeholder="Dán đoạn văn, email hoặc ghi chú cần viết lại, tóm tắt, sửa chính tả hoặc dịch..." class="w-full p-3 rounded-xl bg-slate-900 border border-white/10 text-xs text-slate-100 focus:outline-none focus:border-[#7C5CFC]"></textarea>
+            <div class="grid grid-cols-2 gap-2">
+              <button type="button" onclick="SiriSkills.runAppleIntelligenceTool('rewrite')" class="py-2 rounded-xl bg-[#7C5CFC]/20 hover:bg-[#7C5CFC]/40 border border-[#7C5CFC]/40 text-violet-200 text-xs font-bold">✍️ Viết lại hay hơn</button>
+              <button type="button" onclick="SiriSkills.runAppleIntelligenceTool('summarize')" class="py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/40 border border-cyan-400/40 text-cyan-200 text-xs font-bold">📝 Tóm tắt nhanh</button>
+              <button type="button" onclick="SiriSkills.runAppleIntelligenceTool('proofread')" class="py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/40 border border-emerald-400/40 text-emerald-200 text-xs font-bold">✅ Sửa chính tả</button>
+              <button type="button" onclick="SiriSkills.runAppleIntelligenceTool('translate')" class="py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/40 border border-amber-400/40 text-amber-200 text-xs font-bold">🌐 Dịch Anh / Việt</button>
+            </div>
+            <div id="siri-apple-intel-output" class="hidden p-3.5 rounded-xl bg-slate-950/80 border border-white/10 text-xs text-slate-200 max-h-48 overflow-y-auto markdown-body"></div>
+          </div>
+
+          <!-- Advanced Settings: Announce Notifications, Personal Requests, Siri Suggestions, ChatGPT Integration -->
+          <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-4">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <span>🧠</span>
+              <span>Tính Năng Nâng Cao Của Siri</span>
+            </h3>
+            <div class="space-y-3 text-xs text-slate-200">
+              <label class="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-white/5 cursor-pointer">
+                <div>
+                  <div class="font-bold">Announce Notifications</div>
+                  <div class="text-[11px] text-slate-400">Tự động đọc to thông báo, báo thức, hẹn giờ qua loa / AirPods</div>
+                </div>
+                <input id="siri-set-announce" type="checkbox" checked onchange="SiriSkills.updateSetting('announceNotifications', this.checked)" class="mt-1 accent-[#22D3EE]">
+              </label>
+              <label class="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-white/5 cursor-pointer">
+                <div>
+                  <div class="font-bold">Personal Requests</div>
+                  <div class="text-[11px] text-slate-400">Truy cập Bộ nhớ AI, Danh bạ, Lời nhắc & Lịch cá nhân khi hỏi</div>
+                </div>
+                <input id="siri-set-personal" type="checkbox" checked onchange="SiriSkills.updateSetting('personalRequests', this.checked)" class="mt-1 accent-[#22D3EE]">
+              </label>
+              <label class="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-white/5 cursor-pointer">
+                <div>
+                  <div class="font-bold">Siri Suggestions</div>
+                  <div class="text-[11px] text-slate-400">Gợi ý lệnh thông minh theo khung giờ & thói quen sử dụng</div>
+                </div>
+                <input id="siri-set-suggestions" type="checkbox" checked onchange="SiriSkills.updateSetting('siriSuggestions', this.checked)" class="mt-1 accent-[#22D3EE]">
+              </label>
+              <div class="p-3 rounded-xl bg-slate-900/70 border border-white/5">
+                <div class="font-bold mb-1">ChatGPT / Multi-AI Integration</div>
+                <div class="text-[11px] text-slate-400 mb-2">Bộ não AI xử lý câu hỏi phức tạp (hoặc nói "Hỏi ChatGPT...")</div>
+                <select id="siri-set-ai-engine" onchange="SiriSkills.updateSetting('aiBackendMode', this.value)" class="w-full px-3 py-1.5 rounded-lg bg-slate-800 border border-white/10 text-xs text-white">
+                  <option value="gemini">Google Gemini Flash Lite (Mặc định - Đã kích hoạt)</option>
+                  <option value="chatgpt">ChatGPT / OpenAI (Cần OpenAI Key ở Cài đặt)</option>
+                  <option value="claude">Anthropic Claude (Cần Claude Key)</option>
+                  <option value="deepseek">DeepSeek V3 (Cần DeepSeek Key)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
 
@@ -1623,12 +1857,15 @@
       </div>
 
       <!-- Live AI Response Preview -->
-      <div id="siri-live-response-box" class="hidden w-full text-left px-4 py-3.5 rounded-2xl bg-[#161B2B]/90 border border-[#7C5CFC]/30 max-h-52 overflow-y-auto">
+      <div id="siri-live-response-box" class="hidden w-full text-left px-4 py-3.5 rounded-2xl bg-[#161B2B]/90 border border-[#7C5CFC]/30 max-h-56 overflow-y-auto">
         <div class="text-[10px] font-bold uppercase tracking-wider text-[#22D3EE] mb-1.5 flex items-center gap-1.5">
-          <span>✨ Phản hồi từ NEXORA AI</span>
+          <span>✨ Phản hồi từ NEXORA Siri</span>
         </div>
         <div id="siri-live-response" class="markdown-body text-xs sm:text-sm text-slate-200 leading-relaxed"></div>
       </div>
+
+      <!-- Siri Suggestions Chips (Dynamic by time-of-day & habits) -->
+      <div id="siri-suggestions-chips" class="w-full flex flex-wrap items-center justify-center gap-1.5"></div>
 
       <!-- Controls Row -->
       <div class="w-full pt-3 border-t border-white/5 flex flex-wrap items-center justify-center gap-2 text-[11px]">
@@ -1649,9 +1886,43 @@
     </div>
   </div>
 
+  <!-- Floating Live Countdown Timer Widget -->
+  <div id="siri-timer-floating-widget" class="hidden fixed top-4 right-5 z-[90] items-center gap-2 px-3.5 py-2 rounded-full bg-[#111522]/95 border border-amber-400/50 shadow-2xl text-xs"></div>
+
+  <!-- Fullscreen Flashlight Mode Overlay -->
+  <div id="siri-flashlight-overlay" onclick="SiriSkills.setFlashlight(false)" class="hidden fixed inset-0 z-[200] bg-white flex-col items-center justify-center cursor-pointer">
+    <div class="px-6 py-3 rounded-full bg-slate-900/90 text-white text-sm font-bold shadow-2xl">
+      🔦 Đèn Pin Đang Bật — Chạm bất kỳ đâu để TẮT
+    </div>
+  </div>
+
+  <!-- Voice Camera Capture Modal -->
+  <div id="siri-camera-modal" class="fixed inset-0 z-[120] hidden items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+    <div class="relative w-full max-w-lg rounded-3xl bg-[#151923] border border-white/10 p-5 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">📸 Camera Giọng Nói Siri</h3>
+        <button type="button" onclick="SiriSkills.closeCameraModal()" class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white">✕</button>
+      </div>
+      <div class="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
+        <video id="siri-camera-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+        <img id="siri-camera-preview" alt="Captured Photo" class="hidden w-full h-full object-contain">
+        <div id="siri-camera-countdown" class="hidden absolute inset-0 flex items-center justify-center text-7xl font-black text-white drop-shadow-[0_0_25px_rgba(34,211,238,0.9)]">3</div>
+      </div>
+      <div class="flex items-center justify-center gap-2">
+        <button type="button" onclick="SiriSkills.captureCameraPhoto()" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold shadow-lg">📸 Chụp Ảnh Ngay</button>
+      </div>
+      <div id="siri-camera-after-actions" class="hidden flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-white/10">
+        <button type="button" onclick="SiriSkills.downloadCapturedPhoto()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold">⬇️ Tải Ảnh Về</button>
+        <button type="button" onclick="SiriSkills.sendCapturedPhotoToAI()" class="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-emerald-200 text-xs font-bold">🤖 Gửi Cho Gemini Vision Phân Tích</button>
+        <button type="button" onclick="SiriSkills.openCameraModal(false)" class="px-4 py-2 rounded-xl bg-slate-900 text-slate-300 text-xs font-semibold">🔄 Chụp Lại</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="static/js/api.js"></script>
   <script src="static/js/chat.js"></script>
+  <script src="static/js/siri_skills.js"></script>
   <script src="static/js/voice_assistant.js"></script>
   <script src="static/js/agents.js"></script>
   <script src="static/js/workflow.js"></script>
