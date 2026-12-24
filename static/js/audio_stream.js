@@ -444,7 +444,11 @@ const OnlineAudio = {
 
   pause() {
     if (this.mode === "youtube") {
-      this._stopYouTubeEmbed();
+      if (this.ytPlayer && typeof this.ytPlayer.pauseVideo === "function") {
+        try { this.ytPlayer.pauseVideo(); } catch {}
+      } else {
+        this._stopYouTubeEmbed();
+      }
     } else if (this.audioEl) {
       this.audioEl.pause();
     }
@@ -454,7 +458,15 @@ const OnlineAudio = {
   },
 
   stopAndHideDock() {
-    this.pause();
+    if (this.mode === "youtube") {
+      this._stopYouTubeEmbed();
+    } else if (this.audioEl) {
+      this.audioEl.pause();
+      this.audioEl.src = "";
+    }
+    this.isPlaying = false;
+    this.ytExpanded = false;
+    this._applyVideoSizeUI();
     this.mode = "idle";
     const dock = document.getElementById("nexora-audio-dock");
     if (dock) {
@@ -495,9 +507,17 @@ const OnlineAudio = {
     const effective = this.isDucked ? this.volume * 0.15 : this.volume;
     if (this.audioEl) {
       this.audioEl.volume = effective;
+      this.audioEl.muted = this.volume === 0;
     }
     if (this.ytPlayer && typeof this.ytPlayer.setVolume === "function") {
-      try { this.ytPlayer.setVolume(Math.round(effective * 100)); } catch {}
+      try {
+        if (this.volume === 0 && typeof this.ytPlayer.mute === "function") {
+          this.ytPlayer.mute();
+        } else {
+          if (typeof this.ytPlayer.unMute === "function") this.ytPlayer.unMute();
+          this.ytPlayer.setVolume(Math.round(effective * 100));
+        }
+      } catch {}
     }
     const slider = document.getElementById("nexora-dock-volume");
     if (slider) slider.value = Math.round(this.volume * 100);

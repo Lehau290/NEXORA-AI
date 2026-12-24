@@ -387,22 +387,34 @@ const SiriSkills = {
       };
     }
 
-    // 1.3 Volume Control
-    if (/(âm lượng|volume|tắt tiếng|mute|nói to hơn|nói nhỏ lại)/i.test(p)) {
+    // 1.3 Volume Control (supports "tăng/giảm âm lượng", "âm lương", "vặn to/nhỏ", "%", "tắt tiếng", "mở tiếng")
+    if (/(âm\s+lư[ợơo]ng|volume|tắt\s+(?:tiếng|loa)|mở\s+tiếng|bật\s+tiếng|mute|unmute|vặn\s+(?:to|nhỏ|lớn|bé)|cho\s+(?:to|nhỏ|lớn|bé)|(?:nói\s+)?(?:to|lớn)\s+(?:hơn|lên)|(?:nói\s+)?(?:nhỏ|bé)\s+(?:lại|hơn|xuống)|tăng\s+(?:tiếng|loa)|giảm\s+(?:tiếng|loa)|hạ\s+(?:tiếng|âm))/i.test(p)) {
       let newVol = this.volume;
-      if (/(tắt tiếng|mute|im lặng)/i.test(p)) newVol = 0;
-      else if (/(tối đa|max|100)/i.test(p)) newVol = 1;
-      else if (/(tăng|to hơn|lớn hơn|up)/i.test(p)) newVol = Math.min(1, +(this.volume + 0.2).toFixed(2));
-      else if (/(giảm|nhỏ lại|bé lại|down)/i.test(p)) newVol = Math.max(0.1, +(this.volume - 0.2).toFixed(2));
-      else {
-        const numM = p.match(/(\d{1,3})\s*%?/);
-        if (numM) newVol = Math.min(1, Math.max(0, parseInt(numM[1], 10) / 100));
+      const numM = p.match(/(\d{1,3})\s*%?/);
+      const isMediaPlaying = typeof OnlineAudio !== "undefined" && OnlineAudio.isPlaying;
+      if (/(mở\s+tiếng|bật\s+tiếng|unmute|hết\s+tắt\s+tiếng)/i.test(p)) {
+        newVol = this.volume > 0.05 ? this.volume : 0.85;
+      } else if (/(tắt\s+(?:tiếng|loa)|im\s+lặng|\bmute\b)/i.test(p)) {
+        newVol = 0;
+      } else if (/(tối\s+đa|hết\s+cỡ|\bmax\b|100\s*%)/i.test(p)) {
+        newVol = 1;
+      } else if (/(tăng|to\s+(?:hơn|lên)|lớn\s+(?:hơn|lên)|vặn\s+(?:to|lớn)|cho\s+(?:to|lớn)|mở\s+to|\bup\b)/i.test(p)) {
+        const step = numM ? Math.min(1, parseInt(numM[1], 10) / 100) : 0.2;
+        newVol = Math.min(1, +(this.volume + step).toFixed(2));
+      } else if (/(giảm|hạ|nhỏ\s+(?:lại|hơn|xuống)|bé\s+(?:lại|hơn|xuống)|vặn\s+(?:nhỏ|bé)|cho\s+(?:nhỏ|bé)|\bdown\b)/i.test(p)) {
+        const step = numM ? Math.min(1, parseInt(numM[1], 10) / 100) : 0.2;
+        newVol = Math.max(0.05, +(this.volume - step).toFixed(2));
+      } else if (numM) {
+        newVol = Math.min(1, Math.max(0, parseInt(numM[1], 10) / 100));
       }
       this.setVolume(newVol);
       const pct = Math.round(newVol * 100);
       return {
         handled: true,
-        replyText: `🔊 Đã điều chỉnh âm lượng trợ lý & nhạc sang mức **${pct}%**.`
+        pauseFollowUp: isMediaPlaying,
+        replyText: pct === 0
+          ? "🔇 Dạ em đã tắt tiếng video & âm thanh rồi ạ."
+          : `🔊 Dạ em đã điều chỉnh âm lượng sang mức **${pct}%** rồi ạ!`
       };
     }
 
@@ -750,32 +762,41 @@ const SiriSkills = {
     }
 
     // === 6. ENTERTAINMENT (ONLINE LIVE RADIO, YOUTUBE STREAMING, DIRECT AUDIO URL, PODCAST) ===
-    if (/(tạm\s+dừng\s+(?:nhạc|radio|phát)|dừng\s+(?:nhạc|radio|phát)|tắt\s+(?:nhạc|radio|âm\s+thanh)|pause\s+music|stop\s+music)/i.test(p)) {
+    // 6.1 Completely close & stop video / YouTube / audio dock ("tắt video", "đóng video", "tắt youtube", "tắt nhạc")
+    if (/(tắt\s+video|đóng\s+video|tắt\s+youtube|đóng\s+youtube|tắt\s+trình\s+phát|tắt\s+(?:nhạc|radio|âm\s+thanh)|stop\s+(?:video|music)|close\s+video)/i.test(p)) {
+      this.pauseMusic();
+      if (typeof OnlineAudio !== "undefined") OnlineAudio.stopAndHideDock();
+      return { handled: true, replyText: "⏹️ Dạ em đã tắt và đóng video cho chủ nhân rồi ạ!" };
+    }
+    // 6.2 Pause video / music in place (can resume later)
+    if (/(tạm\s+dừng\s+(?:video|nhạc|radio|phát)|dừng\s+(?:video|nhạc|radio|phát)|pause\s+(?:video|music))/i.test(p)) {
       this.pauseMusic();
       if (typeof OnlineAudio !== "undefined") OnlineAudio.pause();
-      return { handled: true, replyText: "⏸️ Dạ em đã tạm dừng phát âm thanh trực tuyến rồi ạ." };
+      return { handled: true, replyText: "⏸️ Dạ em đã tạm dừng video lại cho chủ nhân rồi ạ." };
     }
-    if (/(tiếp\s+tục\s+(?:phát|nhạc|radio)|bật\s+lại\s+(?:nhạc|radio)|resume\s+music)/i.test(p)) {
+    // 6.3 Resume video / music
+    if (/(tiếp\s+tục\s+(?:video|phát|nhạc|radio)|phát\s+tiếp|bật\s+lại\s+(?:video|nhạc|radio)|resume\s+(?:video|music))/i.test(p)) {
       if (typeof OnlineAudio !== "undefined" && OnlineAudio.mode !== "idle") {
-        OnlineAudio.togglePlayPause();
-        return { handled: true, replyText: `▶️ Đang tiếp tục phát **${OnlineAudio.currentMeta.title}** ạ.` };
+        if (!OnlineAudio.isPlaying) OnlineAudio.togglePlayPause();
+        return { handled: true, pauseFollowUp: true, replyText: `▶️ Đang tiếp tục phát **${OnlineAudio.currentMeta.title}** ạ.` };
       }
       this.playMusic();
       const tr = this.musicState.playlist[this.musicState.trackIndex];
-      return { handled: true, replyText: `▶️ Đang tiếp tục phát **${tr.title}** — ${tr.artist}.` };
+      return { handled: true, pauseFollowUp: true, replyText: `▶️ Đang tiếp tục phát **${tr.title}** — ${tr.artist}.` };
     }
-    if (/(chuyển\s+(?:bài|kênh)|(?:bài|kênh)\s+tiếp\s+theo|next\s+song|qua\s+(?:bài|kênh))/i.test(p)) {
+    // 6.4 Next / Previous video or track
+    if (/(chuyển\s+(?:video|bài|kênh)|(?:video|bài|kênh)\s+tiếp\s+theo|next\s+(?:video|song)|qua\s+(?:video|bài|kênh))/i.test(p)) {
       if (typeof OnlineAudio !== "undefined" && OnlineAudio.mode !== "idle") {
         const nxt = OnlineAudio.next();
-        return { handled: true, replyText: `⏭️ Đã chuyển sang **${nxt?.name || nxt?.title || OnlineAudio.currentMeta.title}** ạ!` };
+        return { handled: true, pauseFollowUp: true, replyText: `⏭️ Đã chuyển sang **${nxt?.name || nxt?.title || OnlineAudio.currentMeta.title}** ạ!` };
       }
       const tr = this.nextTrack();
       return { handled: true, replyText: `⏭️ Đã chuyển sang bài: **${tr.title}** — ${tr.artist}.` };
     }
-    if (/(?:bài|kênh)\s+trước|lùi\s+(?:bài|kênh)|previous\s+song/i.test(p)) {
+    if (/(?:video|bài|kênh)\s+trước|lùi\s+(?:video|bài|kênh)|previous\s+(?:video|song)/i.test(p)) {
       if (typeof OnlineAudio !== "undefined" && OnlineAudio.mode !== "idle") {
         const prv = OnlineAudio.prev();
-        return { handled: true, replyText: `⏮️ Đã quay lại **${prv?.name || prv?.title || OnlineAudio.currentMeta.title}** ạ!` };
+        return { handled: true, pauseFollowUp: true, replyText: `⏮️ Đã quay lại **${prv?.name || prv?.title || OnlineAudio.currentMeta.title}** ạ!` };
       }
       const tr = this.prevTrack();
       return { handled: true, replyText: `⏮️ Đã quay lại bài: **${tr.title}** — ${tr.artist}.` };

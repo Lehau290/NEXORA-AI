@@ -184,7 +184,89 @@ def windows_volume_key(vk_code: int, steps: int = 4):
     for _ in range(steps):
         ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
         ctypes.windll.user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
-        time.sleep(0.03)
+        time.sleep(0.02)
+
+
+def set_windows_volume_percent(percent: int):
+    """Set Windows system volume to an approximate percentage (0-100) using native volume keys (2% per step)."""
+    pct = max(0, min(100, int(percent)))
+    KEYEVENTF_KEYUP = 0x0002
+    # Reset cleanly to 0% (50 steps of -2%), then raise to target %
+    for _ in range(52):
+        ctypes.windll.user32.keybd_event(0xAE, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(0xAE, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.004)
+    up_steps = round(pct / 2)
+    for _ in range(up_steps):
+        ctypes.windll.user32.keybd_event(0xAF, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(0xAF, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.006)
+
+
+def send_windows_media_key(vk_code: int):
+    """Send Windows media key (0xB3 Play/Pause, 0xB2 Stop, 0xB0 Next, 0xB1 Prev)."""
+    KEYEVENTF_KEYUP = 0x0002
+    ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
+    ctypes.windll.user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
+
+
+def close_youtube_tab_or_stop_media() -> str:
+    """Close active YouTube browser tab cleanly (Ctrl+W) if open, otherwise stop/pause system media."""
+    user32 = ctypes.windll.user32
+    matched_hwnds = []
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _enum_cb(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value
+                low = title.lower()
+                # Strictly match ONLY a browser window currently displaying a YouTube tab
+                is_browser = any(b in low for b in ("chrome", "edge", "firefox", "brave", "opera", "cốc cốc", "coc coc"))
+                if is_browser and "youtube" in low:
+                    matched_hwnds.append((hwnd, title))
+        return True
+
+    try:
+        user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+    except Exception as e:
+        log(f"EnumWindows warning: {e}")
+
+    if matched_hwnds:
+        hwnd, title = matched_hwnds[0]
+        try:
+            SW_RESTORE = 9
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, SW_RESTORE)
+            # Allow foreground switch cleanly on Windows
+            user32.keybd_event(0x12, 0, 0, 0)  # brief Alt tap releases foreground lock
+            user32.keybd_event(0x12, 0, 0x0002, 0)
+            user32.SetForegroundWindow(hwnd)
+            time.sleep(0.12)
+            # Send Ctrl+W to close ONLY the active YouTube tab
+            VK_CONTROL = 0x11
+            VK_W = 0x57
+            KEYEVENTF_KEYUP = 0x0002
+            user32.keybd_event(VK_CONTROL, 0, 0, 0)
+            user32.keybd_event(VK_W, 0, 0, 0)
+            time.sleep(0.03)
+            user32.keybd_event(VK_W, 0, KEYEVENTF_KEYUP, 0)
+            user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+            log(f"[YouTube Closed Tab] {title}")
+            return "closed_tab"
+        except Exception as e:
+            log(f"Close YouTube tab warning: {e}")
+
+    # Fallback if YouTube is playing in a background tab or another media app: send Stop + Play/Pause
+    send_windows_media_key(0xB2)  # VK_MEDIA_STOP
+    time.sleep(0.05)
+    send_windows_media_key(0xB3)  # VK_MEDIA_PLAY_PAUSE
+    log("[Media Control] Sent Windows Stop/Pause media key")
+    return "stopped_media"
 
 
 def fetch_weather_text(city_raw: str) -> str:
@@ -226,6 +308,19 @@ END_CHAT_PATTERNS = re.compile(
     re.I,
 )
 
+# Direct hands-free voice shortcuts allowed even in standby (no "Hey Seri" required)
+# Kept strict (^...$) so normal speech/video audio won't falsely trigger!
+DIRECT_MEDIA_CONTROL_RE = re.compile(
+    r"^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*"
+    r"(?:tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|"
+    r"tắt\s+nhạc|dừng\s+nhạc|tạm\s+dừng\s+nhạc|"
+    r"(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|"
+    r"(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|"
+    r"tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)"
+    r"(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi|hộ\s+tôi))*\s*[.!?]*\s*$",
+    re.I,
+)
+
 # Multi-turn short-term conversation memory for natural continuous voice chat
 CONVERSATION_HISTORY = []
 MAX_HISTORY_MESSAGES = 12
@@ -263,7 +358,7 @@ def open_youtube_video_directly(query: str, opener=None) -> tuple[bool, str, str
     return False, clean_q, fallback_url
 
 
-def handle_command(command: str, opener=None) -> str:
+def handle_command(command: str, opener=None, media_ctrl=None) -> str:
     open_fn = opener or webbrowser.open
     cmd = (command or "").strip()
     if not cmd:
@@ -293,16 +388,86 @@ def handle_command(command: str, opener=None) -> str:
         city = m.group(1).strip() if m else "TP.HCM"
         return fetch_weather_text(city)
 
-    # 4. Windows real system volume control
-    if "tăng âm lượng" in p or "to hơn" in p:
-        windows_volume_key(0xAF, 5)
-        return "Dạ em đã tăng âm lượng máy tính lên rồi ạ."
-    if "giảm âm lượng" in p or "nhỏ lại" in p:
-        windows_volume_key(0xAE, 5)
-        return "Dạ em đã giảm âm lượng máy tính xuống rồi ạ."
-    if "tắt tiếng" in p or "im lặng" in p:
-        windows_volume_key(0xAD, 1)
-        return "Dạ em đã tắt tiếng hệ thống ạ."
+    # 4. Windows real system volume control (supports "tăng/giảm âm lượng", "âm lương", "vặn to/nhỏ", "%", mute/unmute)
+    if re.search(r"(âm\s+lư[ợơo]ng|volume|vặn\s+(?:to|nhỏ|lớn|bé)|cho\s+(?:to|nhỏ|lớn|bé)|(?:to|lớn)\s+(?:hơn|lên)|(?:nhỏ|bé)\s+(?:lại|hơn|xuống)|tăng\s+(?:tiếng|loa)|giảm\s+(?:tiếng|loa)|hạ\s+(?:tiếng|âm)|tắt\s+(?:tiếng|loa)|mở\s+tiếng|bật\s+tiếng|im\s+lặng|mute)", p):
+        num_m = re.search(r"(\d{1,3})\s*%?", p)
+        if re.search(r"(mở\s+tiếng|bật\s+tiếng|unmute|hết\s+tắt\s+tiếng)", p):
+            if media_ctrl:
+                media_ctrl("unmute")
+            else:
+                windows_volume_key(0xAF, 1)
+                windows_volume_key(0xAE, 1)
+            return "Dạ em đã mở lại âm thanh cho chủ nhân rồi ạ."
+        if re.search(r"(tắt\s+tiếng|tắt\s+loa|im\s+lặng|\bmute\b)", p):
+            if media_ctrl:
+                media_ctrl("mute")
+            else:
+                windows_volume_key(0xAD, 1)
+            return "Dạ em đã tắt tiếng hệ thống ạ."
+        if re.search(r"(tối\s+đa|hết\s+cỡ|\bmax\b|100\s*%)", p):
+            if media_ctrl:
+                media_ctrl("volume_set", 100)
+            else:
+                set_windows_volume_percent(100)
+            return "Dạ em đã tăng âm lượng lên tối đa 100 phần trăm ạ."
+        if re.search(r"(tăng|to\s+(?:hơn|lên)|lớn\s+(?:hơn|lên)|vặn\s+(?:to|lớn)|cho\s+(?:to|lớn)|mở\s+to)", p):
+            delta = int(num_m.group(1)) if num_m else 14
+            steps = max(2, min(40, round(delta / 2)))
+            if media_ctrl:
+                media_ctrl("volume_up", steps)
+            else:
+                windows_volume_key(0xAF, steps)
+            return f"Dạ em đã tăng âm lượng lên cho chủ nhân rồi ạ."
+        if re.search(r"(giảm|hạ|nhỏ\s+(?:lại|hơn|xuống)|bé\s+(?:lại|hơn|xuống)|vặn\s+(?:nhỏ|bé)|cho\s+(?:nhỏ|bé))", p):
+            delta = int(num_m.group(1)) if num_m else 14
+            steps = max(2, min(40, round(delta / 2)))
+            if media_ctrl:
+                media_ctrl("volume_down", steps)
+            else:
+                windows_volume_key(0xAE, steps)
+            return f"Dạ em đã giảm âm lượng xuống cho chủ nhân rồi ạ."
+        if num_m:
+            target_pct = max(0, min(100, int(num_m.group(1))))
+            if media_ctrl:
+                media_ctrl("volume_set", target_pct)
+            else:
+                set_windows_volume_percent(target_pct)
+            return f"Dạ em đã chỉnh âm lượng về mức {target_pct} phần trăm rồi ạ."
+
+    # 4.5 Video & Music Playback Controls: Turn off / Close / Pause / Resume / Next / Previous
+    if re.search(r"(tắt\s+video|đóng\s+video|tắt\s+youtube|đóng\s+youtube|tắt\s+nhạc|dừng\s+hẳn\s+video|tắt\s+trình\s+phát|stop\s+video|close\s+video)", p):
+        action = media_ctrl("close_video") if media_ctrl else close_youtube_tab_or_stop_media()
+        if action == "closed_tab":
+            return "Dạ em đã tự động tắt và đóng video YouTube cho chủ nhân rồi ạ!"
+        return "Dạ em đã dừng phát video cho chủ nhân rồi ạ!"
+
+    if re.search(r"(tạm\s+dừng\s+(?:video|nhạc|phát)|dừng\s+(?:video|nhạc|phát)|pause\s+(?:video|music))", p):
+        if media_ctrl:
+            media_ctrl("pause_video")
+        else:
+            send_windows_media_key(0xB3)
+        return "Dạ em đã tạm dừng video lại rồi ạ."
+
+    if re.search(r"(tiếp\s+tục\s+(?:video|nhạc|phát)|phát\s+tiếp|bật\s+tiếp|resume\s+(?:video|music))", p):
+        if media_ctrl:
+            media_ctrl("resume_video")
+        else:
+            send_windows_media_key(0xB3)
+        return "Dạ em đã tiếp tục phát video cho chủ nhân ạ."
+
+    if re.search(r"(?:video|bài)\s+tiếp\s+theo|chuyển\s+(?:video|bài)|qua\s+(?:video|bài)|next\s+(?:video|song)", p):
+        if media_ctrl:
+            media_ctrl("next_video")
+        else:
+            send_windows_media_key(0xB0)
+        return "Dạ em đã chuyển sang video tiếp theo rồi ạ."
+
+    if re.search(r"(?:video|bài)\s+trước|lùi\s+(?:video|bài)|previous\s+(?:video|song)", p):
+        if media_ctrl:
+            media_ctrl("prev_video")
+        else:
+            send_windows_media_key(0xB1)
+        return "Dạ em đã quay lại video trước rồi ạ."
 
     # 5. Lock Windows screen
     if "khóa màn hình" in p or "lock screen" in p:
@@ -568,11 +733,22 @@ def main():
                 time.sleep(0.25)
                 continue
 
-            # STANDBY MODE: Wait silently for "Hey Seri" / "Seri"
+            # STANDBY MODE: Wait silently for "Hey Seri" / "Seri" OR direct media/volume commands
             heard = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.95)
             if not heard:
                 continue
             log(f"[Nghe được]: {heard}")
+
+            # Allow hands-free direct commands like "tắt video", "giảm âm lượng", "tăng âm lượng" without needing "Hey Seri"!
+            if DIRECT_MEDIA_CONTROL_RE.match(heard):
+                log(f"[Lệnh nhanh không cần Hey Seri]: {heard}")
+                play_chime(659, 880)
+                reply = handle_command(heard)
+                if reply:
+                    log(f"[Seri trả lời]: {reply}")
+                    speak_female(reply)
+                time.sleep(0.25)
+                continue
 
             triggered, inline_cmd = extract_wake_word(heard)
             if not triggered:
