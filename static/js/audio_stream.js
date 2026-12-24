@@ -24,6 +24,10 @@ const OnlineAudio = {
     watchUrl: ""
   },
   youtubeTracks: [],
+  ytPlayer: null,
+  ytApiReady: false,
+  ytExpanded: false,
+  ytErrorRetries: 0,
 
   init() {
     this.audioEl = document.getElementById("nexora-global-audio");
@@ -59,6 +63,17 @@ const OnlineAudio = {
         this.renderDock();
       }
     });
+
+    // Load YouTube IFrame API hook for full playback permissions & auto-recovery
+    if (window.YT && window.YT.Player) {
+      this.ytApiReady = true;
+    } else {
+      const prevReady = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        this.ytApiReady = true;
+        if (typeof prevReady === "function") prevReady();
+      };
+    }
 
     // Load default Lofi stations silently for instant access
     this.loadCategory("lofi", true);
@@ -153,12 +168,14 @@ const OnlineAudio = {
     return null;
   },
 
-  async playSongByVoice(songQuery) {
+  async playSongByVoice(songQuery, expandVideo = false) {
     try {
       const res = await fetch(`/api/siri/audio/youtube?q=${encodeURIComponent(songQuery)}`);
       const data = await res.json();
       if (data.success && data.tracks?.length) {
         this.youtubeTracks = data.tracks;
+        this.ytErrorRetries = 0;
+        this.ytExpanded = !!expandVideo;
         this.playYouTubeTrack(0);
         return data.tracks[0];
       }
@@ -217,6 +234,13 @@ const OnlineAudio = {
     });
   },
 
+  _buildSafeYouTubeEmbedUrl(videoId) {
+    const origin = (window.location.origin && window.location.origin.startsWith("http"))
+      ? `&origin=${encodeURIComponent(window.location.origin)}`
+      : "";
+    return `https://www.youtube.com/embed/${videoId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1${origin}`;
+  },
+
   playYouTubeTrack(index) {
     const tr = this.youtubeTracks[index];
     if (!tr) return;
@@ -231,45 +255,169 @@ const OnlineAudio = {
     this.mode = "youtube";
     this.currentIndex = index;
     this.isPlaying = true;
+    const safeEmbedUrl = this._buildSafeYouTubeEmbedUrl(tr.videoId);
     this.currentMeta = {
       title: tr.title,
-      subtitle: "Đang phát trực tuyến qua YouTube Player",
-      badge: "YOUTUBE LIVE",
-      url: tr.embedUrl,
-      watchUrl: tr.watchUrl
+      subtitle: "YouTube Video Player • Đã bật quyền phát trực tiếp",
+      badge: "YOUTUBE",
+      url: safeEmbedUrl,
+      watchUrl: tr.watchUrl,
+      videoId: tr.videoId
     };
 
     const ytFrameWrap = document.getElementById("nexora-audio-yt-wrap");
-    const ytFrame = document.getElementById("nexora-audio-yt-iframe");
-    if (ytFrame && ytFrameWrap) {
-      ytFrame.src = tr.embedUrl;
+    if (ytFrameWrap) {
       ytFrameWrap.classList.remove("hidden");
+      this._applyVideoSizeUI();
+    }
+
+    // Use Official YouTube IFrame API (YT.Player) when loaded for real Play/Pause/Volume/Error-Recovery!
+    if (window.YT && window.YT.Player) {
+      if (this.ytPlayer && typeof this.ytPlayer.loadVideoById === "function") {
+        try {
+          this.ytPlayer.loadVideoById(tr.videoId);
+          this.ytPlayer.setVolume(Math.round((this.isDucked ? this.volume * 0.15 : this.volume) * 100));
+          this.ytPlayer.playVideo();
+        } catch {
+          this._mountRawYouTubeIframe(safeEmbedUrl);
+        }
+      } else {
+        const container = document.getElementById("nexora-audio-yt-container");
+        if (container) {
+          container.innerHTML = `<div id="nexora-yt-player-mount" class="w-full h-full"></div>`;
+          const playerVars = {
+            autoplay: 1,
+            playsinline: 1,
+            rel: 0,
+            modestbranding: 1,
+            fs: 1,
+            enablejsapi: 1
+          };
+          if (window.location.origin && window.location.origin.startsWith("http")) {
+            playerVars.origin = window.location.origin;
+          }
+          this.ytPlayer = new window.YT.Player("nexora-yt-player-mount", {
+            width: "100%",
+            height: "100%",
+            videoId: tr.videoId,
+            playerVars,
+            events: {
+              onReady: (ev) => {
+                // Ensure iframe has full permissions & referrerPolicy!
+                const ifr = ev.target.getIframe && ev.target.getIframe();
+                if (ifr) {
+                  ifr.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen");
+                  ifr.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+                  ifr.setAttribute("allowfullscreen", "true");
+                }
+                ev.target.setVolume(Math.round((this.isDucked ? this.volume * 0.15 : this.volume) * 100));
+                ev.target.playVideo();
+              },
+              onStateChange: (ev) => {
+                if (ev.data === window.YT.PlayerState.PLAYING) {
+                  this.isPlaying = true;
+                  this.ytErrorRetries = 0;
+                  this.renderDock();
+                  this.renderHubStatus();
+                } else if (ev.data === window.YT.PlayerState.PAUSED) {
+                  this.isPlaying = false;
+                  this.renderDock();
+                  this.renderHubStatus();
+                } else if (ev.data === window.YT.PlayerState.ENDED) {
+                  this.next();
+                }
+              },
+              onError: (ev) => {
+                // Error 101 / 150 / 153 = owner blocked third-party embed -> auto-switch to next embeddable video!
+                console.warn("YouTube Player error code:", ev.data);
+                if (this.ytErrorRetries < Math.min(4, this.youtubeTracks.length - 1)) {
+                  this.ytErrorRetries += 1;
+                  showToast("Video này chủ kênh chặn nhúng, tự động chuyển sang bản phát được trên YouTube...", "info");
+                  this.next();
+                } else {
+                  showToast("Kênh YouTube chặn nhúng video này — bấm nút '▶️ YouTube' trên thanh phát để xem trực tiếp!", "warning");
+                }
+              }
+            }
+          });
+        }
+      }
+    } else {
+      this._mountRawYouTubeIframe(safeEmbedUrl);
     }
 
     this.renderDock();
     this.renderHubStatus();
   },
 
+  _mountRawYouTubeIframe(embedUrl) {
+    const container = document.getElementById("nexora-audio-yt-container");
+    if (!container) return;
+    container.innerHTML = `
+      <iframe
+        id="nexora-audio-yt-iframe"
+        src="${embedUrl}"
+        class="w-full h-full border-0"
+        title="NEXORA YouTube Player"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+        allowfullscreen
+      ></iframe>
+    `;
+  },
+
+  toggleVideoExpand() {
+    this.ytExpanded = !this.ytExpanded;
+    this._applyVideoSizeUI();
+  },
+
+  _applyVideoSizeUI() {
+    const dock = document.getElementById("nexora-audio-dock");
+    const wrap = document.getElementById("nexora-audio-yt-wrap");
+    const btn = document.getElementById("nexora-dock-expand-btn");
+    if (dock) {
+      dock.classList.toggle("max-w-3xl", this.ytExpanded);
+      dock.classList.toggle("max-w-lg", !this.ytExpanded);
+    }
+    if (wrap) {
+      wrap.classList.toggle("max-h-[55vh]", this.ytExpanded);
+      wrap.classList.toggle("max-h-48", !this.ytExpanded);
+    }
+    if (btn) {
+      btn.textContent = this.ytExpanded ? "🔽" : "🎬";
+      btn.title = this.ytExpanded ? "Thu nhỏ video" : "Phóng to video YouTube";
+    }
+  },
+
   _stopYouTubeEmbed() {
+    if (this.ytPlayer) {
+      try {
+        this.ytPlayer.stopVideo();
+        this.ytPlayer.destroy();
+      } catch {}
+      this.ytPlayer = null;
+    }
+    const container = document.getElementById("nexora-audio-yt-container");
+    if (container) container.innerHTML = "";
     const ytFrameWrap = document.getElementById("nexora-audio-yt-wrap");
-    const ytFrame = document.getElementById("nexora-audio-yt-iframe");
-    if (ytFrame) ytFrame.src = "";
     if (ytFrameWrap) ytFrameWrap.classList.add("hidden");
   },
 
   togglePlayPause() {
     if (this.mode === "youtube") {
-      if (this.isPlaying) {
-        this._stopYouTubeEmbed();
-        this.isPlaying = false;
-      } else if (this.currentMeta.url) {
-        const ytFrameWrap = document.getElementById("nexora-audio-yt-wrap");
-        const ytFrame = document.getElementById("nexora-audio-yt-iframe");
-        if (ytFrame && ytFrameWrap) {
-          ytFrame.src = this.currentMeta.url;
-          ytFrameWrap.classList.remove("hidden");
+      if (this.ytPlayer && typeof this.ytPlayer.playVideo === "function") {
+        if (this.isPlaying) {
+          this.ytPlayer.pauseVideo();
+          this.isPlaying = false;
+        } else {
+          this.ytPlayer.playVideo();
           this.isPlaying = true;
         }
+      } else if (this.isPlaying) {
+        this._stopYouTubeEmbed();
+        this.isPlaying = false;
+      } else if (this.currentMeta.videoId) {
+        this.playYouTubeTrack(this.currentIndex);
       }
       this.renderDock();
       this.renderHubStatus();
@@ -347,18 +495,26 @@ const OnlineAudio = {
 
   setVolume(val) {
     this.volume = Math.max(0, Math.min(1, val));
+    const effective = this.isDucked ? this.volume * 0.15 : this.volume;
     if (this.audioEl) {
-      this.audioEl.volume = this.isDucked ? this.volume * 0.15 : this.volume;
+      this.audioEl.volume = effective;
+    }
+    if (this.ytPlayer && typeof this.ytPlayer.setVolume === "function") {
+      try { this.ytPlayer.setVolume(Math.round(effective * 100)); } catch {}
     }
     const slider = document.getElementById("nexora-dock-volume");
     if (slider) slider.value = Math.round(this.volume * 100);
   },
 
-  // Smoothly lower live audio while Seri listens or talks so voice stays crystal-clear!
+  // Smoothly lower live audio/YouTube volume while Seri listens or talks so voice stays crystal-clear!
   setDucking(duck) {
     this.isDucked = !!duck;
+    const effective = this.isDucked ? Math.max(0.05, this.volume * 0.14) : this.volume;
     if (this.audioEl && this.isPlaying) {
-      this.audioEl.volume = this.isDucked ? Math.max(0.05, this.volume * 0.14) : this.volume;
+      this.audioEl.volume = effective;
+    }
+    if (this.ytPlayer && typeof this.ytPlayer.setVolume === "function" && this.mode === "youtube") {
+      try { this.ytPlayer.setVolume(Math.round(effective * 100)); } catch {}
     }
   },
 
@@ -436,12 +592,19 @@ const OnlineAudio = {
     const badgeEl = document.getElementById("nexora-dock-badge");
     const playBtn = document.getElementById("nexora-dock-play-btn");
     const eqEl = document.getElementById("nexora-dock-eq");
+    const expandBtn = document.getElementById("nexora-dock-expand-btn");
+    const ytOpenLink = document.getElementById("nexora-dock-yt-link");
 
     if (titleEl) titleEl.textContent = this.currentMeta.title;
     if (subEl) subEl.textContent = this.currentMeta.subtitle;
     if (badgeEl) badgeEl.textContent = this.currentMeta.badge;
     if (playBtn) playBtn.textContent = this.isPlaying ? "⏸️" : "▶️";
     if (eqEl) eqEl.classList.toggle("opacity-30", !this.isPlaying);
+    if (expandBtn) expandBtn.classList.toggle("hidden", this.mode !== "youtube");
+    if (ytOpenLink) {
+      ytOpenLink.classList.toggle("hidden", this.mode !== "youtube" || !this.currentMeta.watchUrl);
+      if (this.currentMeta.watchUrl) ytOpenLink.href = this.currentMeta.watchUrl;
+    }
   }
 };
 

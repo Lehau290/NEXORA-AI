@@ -433,20 +433,20 @@ def search_youtube_audio():
                 "videoId": vid,
                 "title": title[:90],
                 "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&rel=0",
+                "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&enablejsapi=1&playsinline=1&rel=0",
                 "watchUrl": f"https://www.youtube.com/watch?v={vid}",
             })
-            if len(tracks) >= 6:
+            if len(tracks) >= 8:
                 break
 
         # Simple regex fallback if YouTube slightly changed JSON layout
         if not tracks:
-            for vid in list(dict.fromkeys(re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html_str)))[:5]:
+            for vid in list(dict.fromkeys(re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html_str)))[:6]:
                 tracks.append({
                     "videoId": vid,
                     "title": f"{q} (YouTube)",
                     "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                    "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&rel=0",
+                    "embedUrl": f"https://www.youtube.com/embed/{vid}?autoplay=1&enablejsapi=1&playsinline=1&rel=0",
                     "watchUrl": f"https://www.youtube.com/watch?v={vid}",
                 })
 

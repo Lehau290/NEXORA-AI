@@ -1972,11 +1972,11 @@
     </div>
   </div>
 
-  <!-- Persistent Floating Online Audio & Radio Streaming Dock -->
-  <div id="nexora-audio-dock" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-[85] flex-col gap-2 w-[92vw] max-w-lg px-4 py-2.5 rounded-2xl bg-[#0E1320]/95 backdrop-blur-2xl border border-[#22D3EE]/40 shadow-[0_12px_45px_rgba(0,0,0,0.65)]">
-    <!-- Optional embedded YouTube mini-video player when playing YouTube song -->
-    <div id="nexora-audio-yt-wrap" class="hidden w-full rounded-xl overflow-hidden bg-black aspect-video max-h-44 border border-white/10">
-      <iframe id="nexora-audio-yt-iframe" class="w-full h-full" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+  <!-- Persistent Floating Online Audio & YouTube Video Player Dock -->
+  <div id="nexora-audio-dock" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-[85] flex-col gap-2 w-[94vw] max-w-lg px-4 py-2.5 rounded-2xl bg-[#0E1320]/95 backdrop-blur-2xl border border-[#22D3EE]/40 shadow-[0_12px_45px_rgba(0,0,0,0.65)] transition-all">
+    <!-- Embedded YouTube Video Player with full permissions & strict-origin-when-cross-origin -->
+    <div id="nexora-audio-yt-wrap" class="hidden w-full rounded-xl overflow-hidden bg-black aspect-video max-h-48 border border-white/10 transition-all">
+      <div id="nexora-audio-yt-container" class="w-full h-full"></div>
     </div>
     <div class="flex items-center justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1997,6 +1997,8 @@
         <button type="button" onclick="OnlineAudio.prev()" class="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-white" title="Trước">⏮️</button>
         <button type="button" id="nexora-dock-play-btn" onclick="OnlineAudio.togglePlayPause()" class="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-xs text-white font-bold" title="Phát / Tạm dừng">⏸️</button>
         <button type="button" onclick="OnlineAudio.next()" class="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-xs text-white" title="Tiếp">⏭️</button>
+        <button type="button" id="nexora-dock-expand-btn" onclick="OnlineAudio.toggleVideoExpand()" class="hidden p-1.5 rounded-lg bg-slate-800/80 hover:bg-[#7C5CFC]/40 text-xs text-white" title="Phóng to video YouTube">🎬</button>
+        <a id="nexora-dock-yt-link" href="https://www.youtube.com" target="_blank" rel="noopener" class="hidden px-2 py-1.5 rounded-lg bg-red-600/25 hover:bg-red-600/50 border border-red-400/40 text-[10px] text-red-200 font-bold" title="Mở trên YouTube">YT ↗</a>
         <input id="nexora-dock-volume" type="range" min="0" max="100" value="85" oninput="SiriSkills.setVolume(this.value/100)" class="hidden sm:block w-16 accent-[#22D3EE]" title="Âm lượng">
         <button type="button" onclick="OnlineAudio.stopAndHideDock()" class="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-xs font-bold" title="Đóng trình phát">✕</button>
       </div>
@@ -2004,6 +2006,8 @@
   </div>
   <audio id="nexora-global-audio" preload="none" class="hidden"></audio>
 
+  <!-- Official YouTube IFrame Player API -->
+  <script src="https://www.youtube.com/iframe_api" async></script>
   <!-- Scripts -->
   <script src="static/js/api.js"></script>
   <script src="static/js/chat.js"></script>

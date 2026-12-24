@@ -777,6 +777,29 @@ const SiriSkills = {
       return { handled: true, replyText: `⏮️ Đã quay lại bài: **${tr.title}** — ${tr.artist}.` };
     }
 
+    // Play YouTube Video directly ("Phát video ...", "Xem video ...", "Mở video ...")
+    if (/(phát\s+video|xem\s+video|mở\s+video|play\s+video)/i.test(p)) {
+      const vidM = text.match(/(?:phát\s+video|xem\s+video|mở\s+video|play\s+video)\s*(?:trên\s+youtube\s*)?(.*)$/i);
+      const q = (vidM?.[1] || "").replace(/^(?:youtube|về)\s+/i, "").trim() || "nhạc thư giãn 4k";
+      if (typeof OnlineAudio !== "undefined") {
+        const track = await OnlineAudio.playSongByVoice(q, true);
+        if (track) {
+          this.recordUsage("Xem video YouTube", `Xem video ${q.slice(0, 18)}`);
+          return {
+            handled: true,
+            replyText: `🎬 Dạ em đang mở phát video **${track.title}** trực tiếp trên giao diện NEXORA AI cho chủ nhân xem ạ!`,
+            cardHtml: `
+              <div class="mt-2 flex flex-wrap gap-2">
+                <button type="button" onclick="OnlineAudio.toggleVideoExpand()" class="px-3 py-1.5 rounded-xl bg-[#7C5CFC]/25 hover:bg-[#7C5CFC]/45 border border-[#7C5CFC]/40 text-violet-200 text-xs font-semibold">🎬 Phóng to / Thu nhỏ</button>
+                <button type="button" onclick="OnlineAudio.next()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">⏭️ Video tiếp theo</button>
+                <a href="${escapeHtml(track.watchUrl)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/35 border border-red-400/30 text-red-200 text-xs font-semibold">▶️ Mở tab YouTube</a>
+              </div>
+            `
+          };
+        }
+      }
+    }
+
     // Play Online Radio / Live Music Stream / Specific Song on YouTube / Direct Audio URL
     if (/(phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|phát\s+bài|nghe\s+bài|phát\s+radio|mở\s+radio|nghe\s+radio|mở\s+đài|nghe\s+đài|phát\s+âm\s+thanh|play\s+music|podcast)/i.test(p)) {
       // Check direct stream URL

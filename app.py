@@ -36,6 +36,20 @@ def create_app():
     # Enable CORS
     CORS(app, resources={r"/api/*": {"origins": "*"}})
 
+    # Explicit permissions & referrer headers so YouTube IFrame playback, Mic & Camera always work cleanly
+    @app.after_request
+    def add_media_permission_headers(response):
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            'autoplay=(self "https://www.youtube.com" "https://www.youtube-nocookie.com"), '
+            'fullscreen=(self "https://www.youtube.com" "https://www.youtube-nocookie.com"), '
+            'picture-in-picture=(self "https://www.youtube.com" "https://www.youtube-nocookie.com"), '
+            'encrypted-media=(self "https://www.youtube.com" "https://www.youtube-nocookie.com"), '
+            'microphone=(self), camera=(self)'
+        )
+        return response
+
     # Register Blueprints
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(agent_bp, url_prefix="/api/agents")
