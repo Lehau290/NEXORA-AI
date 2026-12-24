@@ -1,0 +1,14 @@
+.git/
+.github/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+.env.local
+*.log
+*.db-wal
+*.db-shm
+dsh-startup-screen/
+dsh-wallpaper-engine/
+scratch/

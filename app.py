@@ -53,6 +53,10 @@ def create_app():
     def favicon():
         return "", 204
 
+    @app.route("/api/health", methods=["GET"])
+    def health_check():
+        return jsonify({"status": "ok", "service": "nexora-ai"}), 200
+
     # System Status & Health Check
     @app.route("/api/system/status", methods=["GET"])
     def system_status():
