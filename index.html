@@ -1878,6 +1878,12 @@
         <button type="button" id="siri-btn-followup" onclick="VoiceAssistant.toggleContinuousFollowUp()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-[#7C5CFC]/60 text-violet-300 font-semibold transition-all">
           ♾️ Hỏi tiếp: BẬT
         </button>
+        <select id="siri-voice-style-select" onchange="VoiceAssistant.setVoiceStyle(this.value)" class="px-2.5 py-1.5 rounded-xl bg-slate-900/80 border border-pink-400/40 text-pink-200 font-semibold focus:outline-none focus:border-pink-400" title="Chọn chất giọng nữ AI">
+          <option value="cute_vi">🌸 Nữ đáng yêu (Ngọt ngào)</option>
+          <option value="sweet_vi">💖 Nữ dịu dàng (Tự nhiên)</option>
+          <option value="hoaimy_vi">✨ Nữ Hoài My Neural</option>
+          <option value="cute_en">🎀 Nữ English dễ thương</option>
+        </select>
         <select id="siri-lang-select" onchange="VoiceAssistant.setLanguage(this.value)" class="px-2.5 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-slate-200 font-semibold focus:outline-none focus:border-[#22D3EE]">
           <option value="vi-VN">🇻🇳 Tiếng Việt</option>
           <option value="en-US">🇺🇸 English</option>

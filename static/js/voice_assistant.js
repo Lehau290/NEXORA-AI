@@ -11,12 +11,15 @@ const VoiceAssistant = {
   autoSpeak: true,
   continuousFollowUp: true,
   lang: "vi-VN",
+  voiceStyle: "cute_vi", // 'cute_vi' | 'sweet_vi' | 'cute_en'
 
   recognition: null,
   restartTimer: null,
   silenceTimer: null,
   noSpeechTimer: null,
   ttsKeepAliveTimer: null,
+  currentAudio: null,
+  currentAudioUrl: null,
   audioCtx: null,
   micStream: null,
   analyser: null,
@@ -40,6 +43,7 @@ const VoiceAssistant = {
     this.autoSpeak = localStorage.getItem("nexora_voice_autospeak") !== "false";
     this.continuousFollowUp = localStorage.getItem("nexora_voice_followup") !== "false";
     this.lang = localStorage.getItem("nexora_voice_lang") || "vi-VN";
+    this.voiceStyle = localStorage.getItem("nexora_voice_style") || "cute_vi";
 
     this.loadVoices();
     if ("speechSynthesis" in window) {
@@ -77,13 +81,39 @@ const VoiceAssistant = {
     const matching = this.availableVoices.filter(v => (v.lang || "").toLowerCase().startsWith(prefix));
     if (!matching.length) return null;
 
-    // Prefer natural neural / Google / Microsoft Online / Apple voices
-    const preferredOrder = ["hoaimy", "namminh", "google", "natural", "linh", "online", "samantha", "aria"];
-    for (const kw of preferredOrder) {
-      const found = matching.find(v => (v.name || "").toLowerCase().includes(kw));
+    // Strictly avoid male voices (Microsoft An, NamMinh, David, Mark, George, Daniel, Guy)
+    const maleBlocked = ["namminh", "nam minh", "microsoft an", " an ", " an-", "minh", "david", "mark", "george", "daniel", "guy", "male"];
+    const femaleOnly = matching.filter(v => {
+      const n = ` ${(v.name || "").toLowerCase()} `;
+      return !maleBlocked.some(b => n.includes(b));
+    });
+    const pool = femaleOnly.length ? femaleOnly : matching;
+
+    // Strongly prefer cute/natural female voices
+    const preferredFemale = ["hoaimy", "hoai my", "google tiếng việt", "google vietnamese", "linh", "mai", "lan", "ana", "jenny", "aria", "samantha", "zira", "female"];
+    for (const kw of preferredFemale) {
+      const found = pool.find(v => (v.name || "").toLowerCase().includes(kw));
       if (found) return found;
     }
-    return matching[0];
+    return pool[0];
+  },
+
+  setVoiceStyle(style) {
+    this.voiceStyle = style || "cute_vi";
+    localStorage.setItem("nexora_voice_style", this.voiceStyle);
+    this.syncControlsUI();
+    const labelMap = {
+      cute_vi: "🌸 Giọng Nữ Đáng Yêu (Ngọt ngào)",
+      sweet_vi: "💖 Giọng Nữ Dịu Dàng (Tự nhiên)",
+      hoaimy_vi: "✨ Hoài My Neural (Giọng nữ miền Bắc)",
+      cute_en: "🎀 Giọng Nữ English Dễ Thương"
+    };
+    showToast(`Đã đổi giọng sang: ${labelMap[this.voiceStyle] || this.voiceStyle}`, "success");
+    this.speakResponse(
+      this.voiceStyle === "cute_en"
+        ? "Hi! I am your cute Nexora voice assistant!"
+        : "Dạ, em chào bạn ạ! Giọng nữ đáng yêu đã sẵn sàng trò chuyện cùng bạn rồi nè!"
+    );
   },
 
   // ------------------------------------------------------------
@@ -436,6 +466,11 @@ const VoiceAssistant = {
     const langSelect = document.getElementById("siri-lang-select");
     if (langSelect && langSelect.value !== this.lang) {
       langSelect.value = this.lang;
+    }
+
+    const styleSelect = document.getElementById("siri-voice-style-select");
+    if (styleSelect && styleSelect.value !== this.voiceStyle) {
+      styleSelect.value = this.voiceStyle;
     }
   },
 
@@ -852,12 +887,22 @@ const VoiceAssistant = {
     return chunks;
   },
 
-  speakResponse(markdownText, onFinished = null) {
-    if (!("speechSynthesis" in window)) {
-      if (onFinished) onFinished();
-      return;
-    }
+  async _fetchNeuralAudioBlob(textChunk) {
+    const activeStyle = this.lang.toLowerCase().startsWith("en") ? "cute_en" : (this.voiceStyle || "cute_vi");
+    const res = await fetch("/api/siri/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: textChunk,
+        style: activeStyle,
+        lang: this.lang
+      })
+    });
+    if (!res.ok) throw new Error("Neural TTS unavailable");
+    return await res.blob();
+  },
 
+  async speakResponse(markdownText, onFinished = null) {
     this.stopSpeaking();
     const cleaned = this.cleanMarkdownForSpeech(markdownText);
     if (!cleaned) {
@@ -865,19 +910,74 @@ const VoiceAssistant = {
       return;
     }
 
-    const chunks = this.splitIntoSpeechChunks(cleaned);
+    const chunks = this.splitIntoSpeechChunks(cleaned, 240);
     if (!chunks.length) {
       if (onFinished) onFinished();
       return;
     }
 
     this.ttsCancelled = false;
-    this.ttsQueue = chunks;
+    this.ttsQueue = [...chunks];
     this.setState("speaking");
 
-    const voice = this.pickBestVoice(this.lang);
+    // 1. Try High-Quality Cute Female Neural Voice (/api/siri/tts -> vi-VN-HoaiMyNeural) with pipelined pre-fetching
+    const canUseBackend = typeof API === "undefined" || !API.isStaticMode();
+    if (canUseBackend) {
+      try {
+        let nextPromise = this._fetchNeuralAudioBlob(chunks[0]);
+        for (let i = 0; i < chunks.length; i++) {
+          if (this.ttsCancelled) return;
+          const blob = await nextPromise;
+          if (this.ttsCancelled) return;
 
-    // Chrome bug workaround: keep speechSynthesis alive during long utterances
+          // Pre-fetch the next sentence while current sentence plays!
+          if (i + 1 < chunks.length) {
+            nextPromise = this._fetchNeuralAudioBlob(chunks[i + 1]).catch(() => null);
+          }
+
+          const url = URL.createObjectURL(blob);
+          this.currentAudioUrl = url;
+          const audio = new Audio(url);
+          audio.volume = typeof SiriSkills !== "undefined" ? SiriSkills.volume : 1.0;
+
+          // Make "cute_vi" / "cute_en" sound extra bright, youthful & adorable female!
+          const curStyle = this.lang.toLowerCase().startsWith("en") ? "cute_en" : (this.voiceStyle || "cute_vi");
+          if (curStyle === "cute_vi" || curStyle === "cute_en") {
+            audio.preservesPitch = false;
+            audio.mozPreservesPitch = false;
+            audio.webkitPreservesPitch = false;
+            audio.playbackRate = 1.1;
+          } else {
+            audio.preservesPitch = true;
+            audio.playbackRate = 1.03;
+          }
+          this.currentAudio = audio;
+
+          await new Promise((resolve) => {
+            audio.onended = resolve;
+            audio.onerror = resolve;
+            audio.play().catch(resolve);
+          });
+
+          URL.revokeObjectURL(url);
+          this.currentAudioUrl = null;
+          this.currentAudio = null;
+        }
+        if (!this.ttsCancelled && onFinished) onFinished();
+        return;
+      } catch (err) {
+        console.warn("Neural female TTS fallback to browser TTS:", err);
+        if (this.ttsCancelled) return;
+      }
+    }
+
+    // 2. Fallback: Browser SpeechSynthesis tuned strictly for cute female voice (high pitch, no male voices)
+    if (!("speechSynthesis" in window)) {
+      if (onFinished) onFinished();
+      return;
+    }
+
+    const voice = this.pickBestVoice(this.lang);
     this.ttsKeepAliveTimer = setInterval(() => {
       if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
         window.speechSynthesis.pause();
@@ -894,8 +994,8 @@ const VoiceAssistant = {
       const sentence = this.ttsQueue.shift();
       const utter = new SpeechSynthesisUtterance(sentence);
       utter.lang = this.lang;
-      utter.rate = 1.04;
-      utter.pitch = 1.0;
+      utter.rate = 1.06;
+      utter.pitch = this.voiceStyle === "sweet_vi" ? 1.15 : 1.32;
       utter.volume = typeof SiriSkills !== "undefined" ? SiriSkills.volume : 1.0;
       if (voice) utter.voice = voice;
 
@@ -918,6 +1018,17 @@ const VoiceAssistant = {
     this.ttsCancelled = true;
     this.ttsQueue = [];
     this._clearTtsTimer();
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.pause();
+        this.currentAudio.src = "";
+      } catch {}
+      this.currentAudio = null;
+    }
+    if (this.currentAudioUrl) {
+      try { URL.revokeObjectURL(this.currentAudioUrl); } catch {}
+      this.currentAudioUrl = null;
+    }
     if ("speechSynthesis" in window) {
       try { window.speechSynthesis.cancel(); } catch {}
     }

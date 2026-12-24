@@ -1434,47 +1434,46 @@ Chào bạn! Dưới đây là phần giải đáp cụ thể, chi tiết và đ
   },
 
   readAloud(btn) {
-    if (!("speechSynthesis" in window)) {
-      showToast("Trình duyệt của bạn không hỗ trợ Text-to-Speech.", "warning");
-      return;
-    }
-
-    if (window.speechSynthesis.speaking) {
-      window.speechSynthesis.cancel();
-      btn.innerHTML = `<i data-lucide="volume-2" class="w-3.5 h-3.5"></i>`;
-      btn.classList.remove("text-emerald-400");
-      lucide.createIcons();
-      showToast("Đã dừng đọc.", "info");
-      return;
-    }
-
     const row = btn.closest(".group");
     const text = row?.querySelector(".markdown-body")?.innerText || "";
     if (!text) return;
 
-    const cleanText = text.replace(/```[\s\S]*?```/g, " [Đoạn mã lập trình] ").trim();
-    const utter = new SpeechSynthesisUtterance(cleanText);
+    if (typeof VoiceAssistant !== "undefined") {
+      if (btn.dataset.reading === "1") {
+        VoiceAssistant.stopSpeaking();
+        btn.dataset.reading = "0";
+        btn.innerHTML = `<i data-lucide="volume-2" class="w-3.5 h-3.5"></i>`;
+        btn.classList.remove("text-emerald-400");
+        lucide.createIcons();
+        showToast("Đã dừng đọc.", "info");
+        return;
+      }
+
+      btn.dataset.reading = "1";
+      btn.innerHTML = `<i data-lucide="volume-x" class="w-3.5 h-3.5 text-emerald-400"></i>`;
+      btn.classList.add("text-emerald-400");
+      lucide.createIcons();
+      showToast("🌸 Đang đọc bằng giọng nữ đáng yêu...", "info");
+
+      VoiceAssistant.speakResponse(text, () => {
+        btn.dataset.reading = "0";
+        btn.innerHTML = `<i data-lucide="volume-2" class="w-3.5 h-3.5"></i>`;
+        btn.classList.remove("text-emerald-400");
+        lucide.createIcons();
+        VoiceAssistant.enterStandbyOrIdle();
+      });
+      return;
+    }
+
+    if (!("speechSynthesis" in window)) {
+      showToast("Trình duyệt của bạn không hỗ trợ Text-to-Speech.", "warning");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, " [Đoạn mã lập trình] ").trim());
     utter.lang = "vi-VN";
-    utter.rate = 1.0;
-
-    btn.innerHTML = `<i data-lucide="volume-x" class="w-3.5 h-3.5 text-emerald-400"></i>`;
-    btn.classList.add("text-emerald-400");
-    lucide.createIcons();
-
-    utter.onend = () => {
-      btn.innerHTML = `<i data-lucide="volume-2" class="w-3.5 h-3.5"></i>`;
-      btn.classList.remove("text-emerald-400");
-      lucide.createIcons();
-    };
-
-    utter.onerror = () => {
-      btn.innerHTML = `<i data-lucide="volume-2" class="w-3.5 h-3.5"></i>`;
-      btn.classList.remove("text-emerald-400");
-      lucide.createIcons();
-    };
-
+    utter.pitch = 1.3;
     window.speechSynthesis.speak(utter);
-    showToast("Đang đọc to câu trả lời...", "info");
   },
 
   toggleVoiceInput() {

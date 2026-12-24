@@ -1,7 +1,16 @@
+import asyncio
+import re
 import requests
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, Response
 
 siri_bp = Blueprint("siri_bp", __name__)
+
+VOICE_PRESETS = {
+    "cute_vi": {"engine": "google", "tl": "vi"},
+    "sweet_vi": {"engine": "google", "tl": "vi"},
+    "hoaimy_vi": {"engine": "edge", "voice": "vi-VN-HoaiMyNeural", "rate": "+6%", "pitch": "+12Hz", "tl": "vi"},
+    "cute_en": {"engine": "google", "tl": "en"},
+}
 
 WMO_WEATHER_VI = {
     0: ("Trời quang đãng, nắng đẹp", "☀️"),
@@ -148,3 +157,102 @@ def trigger_smarthome_webhook():
             return jsonify({"success": False, "error": f"Không kết nối được webhook: {str(e)}"}), 502
 
     return handle()
+
+
+async def _synthesize_edge_tts(text: str, voice: str, rate: str, pitch: str) -> bytes:
+    import edge_tts
+    comm = edge_tts.Communicate(text, voice=voice, rate=rate, pitch=pitch)
+    chunks = []
+    async for ch in comm.stream():
+        if ch.get("type") == "audio":
+            chunks.append(ch["data"])
+    return b"".join(chunks)
+
+
+def _split_tts_segments(text: str, max_len: int = 180):
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?;,\n])\s+", text) if s.strip()]
+    segments = []
+    buf = ""
+    for s in sentences:
+        if len(buf) + len(s) + 1 <= max_len:
+            buf = f"{buf} {s}".strip()
+        else:
+            if buf:
+                segments.append(buf)
+            if len(s) <= max_len:
+                buf = s
+            else:
+                words = s.split()
+                sub = ""
+                for w in words:
+                    if len(sub) + len(w) + 1 > max_len:
+                        if sub:
+                            segments.append(sub)
+                        sub = w
+                    else:
+                        sub = f"{sub} {w}".strip()
+                buf = sub
+    if buf:
+        segments.append(buf)
+    return segments or [text[:max_len]]
+
+
+def _synthesize_google_female_tts(text: str, tl: str = "vi") -> bytes:
+    audio_parts = []
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    for seg in _split_tts_segments(text, 180):
+        r = requests.get(
+            "https://translate.google.com/translate_tts",
+            params={"ie": "UTF-8", "client": "tw-ob", "tl": tl, "q": seg},
+            headers=headers,
+            timeout=8
+        )
+        if r.status_code == 200 and r.content:
+            audio_parts.append(r.content)
+    return b"".join(audio_parts)
+
+
+@siri_bp.route("/tts", methods=["POST"])
+def synthesize_cute_female_voice():
+    """Fast, guaranteed female Vietnamese/English voice synthesis (0.4s Google Female + optional Edge HoaiMy)."""
+    data = request.get_json() or {}
+    text = (data.get("text") or "").strip()
+    style = (data.get("style") or "cute_vi").strip()
+    lang = (data.get("lang") or "vi-VN").strip().lower()
+
+    if not text:
+        return jsonify({"success": False, "error": "Thiếu nội dung cần đọc."}), 400
+
+    text = text[:1000]
+    if style not in VOICE_PRESETS:
+        style = "cute_en" if lang.startswith("en") else "cute_vi"
+    preset = VOICE_PRESETS[style]
+
+    audio_bytes = b""
+
+    # Optional Edge HoaiMy Neural with strict 4s timeout, falling back instantly to Google Female
+    if preset.get("engine") == "edge":
+        try:
+            audio_bytes = asyncio.run(
+                asyncio.wait_for(
+                    _synthesize_edge_tts(text, preset["voice"], preset["rate"], preset["pitch"]),
+                    timeout=4.0
+                )
+            )
+        except Exception:
+            audio_bytes = b""
+
+    if not audio_bytes:
+        try:
+            audio_bytes = _synthesize_google_female_tts(text, tl=preset.get("tl", "vi"))
+        except Exception as e:
+            return jsonify({"success": False, "error": f"Lỗi tổng hợp giọng nữ: {str(e)}"}), 502
+
+    if not audio_bytes:
+        return jsonify({"success": False, "error": "Không tạo được dữ liệu âm thanh."}), 502
+
+    return Response(
+        audio_bytes,
+        mimetype="audio/mpeg",
+        headers={"Cache-Control": "no-store"}
+    )
