@@ -33,12 +33,18 @@ const VoiceAssistant = {
   ttsCancelled: false,
   availableVoices: [],
 
-  // Flexible wake-word patterns covering both Vietnamese & English ASR transcriptions
+  WAKE_GREETING: "Dạ, chủ nhân có yêu cầu gì ạ?",
+  cachedGreetingBlob: null,
+  cachedGreetingStyle: null,
+
+  // Flexible wake-word patterns covering "Hey Siri", "Hey Seri", "Siri", "Seri", "Hey Nexora"
   wakeRegexList: [
-    /(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:siri|seri|si\s*ri|se\s*ri|cd|xiri|xi\s*ri|nexora|net\s*sora|nec\s*sora|nét\s*xô\s*ra|néc\s*xô\s*ra|nê\s*xô\s*ra|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:siri|seri|nexora|trợ\s*lý|ai)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:hey\s*siri|hay\s*seri|hey\s*nexora)(?:[\s,.:;!?]+|$)/i
+    /(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|cd|xiri|xi\s*ri|nexora|net\s*sora|nec\s*sora|nét\s*xô\s*ra|néc\s*xô\s*ra|nê\s*xô\s*ra|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|nexora|trợ\s*lý|ai)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|hey\s*siri|hay\s*seri|hey\s*nexora)(?:[\s,.:;!?]+|$)/i
   ],
+
+  standaloneWakeRegex: /^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|cd|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
 
   init() {
     this.autoSpeak = localStorage.getItem("nexora_voice_autospeak") !== "false";
@@ -51,6 +57,9 @@ const VoiceAssistant = {
     if ("speechSynthesis" in window) {
       window.speechSynthesis.onvoiceschanged = () => this.loadVoices();
     }
+
+    // Preload instant cute female audio for "Dạ, chủ nhân có yêu cầu gì ạ?"
+    setTimeout(() => this.preloadGreetingAudio(), 1200);
 
     // Global keyboard shortcuts: Alt + S to summon Siri overlay, Esc to close
     document.addEventListener("keydown", (e) => {
@@ -100,10 +109,86 @@ const VoiceAssistant = {
     return pool[0];
   },
 
+  async preloadGreetingAudio() {
+    if (typeof API !== "undefined" && API.isStaticMode()) return;
+    try {
+      const style = this.voiceStyle || "cute_vi";
+      if (this.cachedGreetingBlob && this.cachedGreetingStyle === style) return;
+      const blob = await this._fetchNeuralAudioBlob(this.WAKE_GREETING);
+      if (blob && blob.size > 1000) {
+        this.cachedGreetingBlob = blob;
+        this.cachedGreetingStyle = style;
+      }
+    } catch {}
+  },
+
+  async respondToWakeCall(spokenText = "Hey Seri") {
+    this.clearTimers();
+    this.stopRecognition();
+    this.stopMicVisualizer();
+    this.activeCommandText = "";
+    this.playWakeChime();
+    this.openOverlay();
+    this.updateTranscriptUI(spokenText, false);
+    this.updateResponseUI(`🌸 **${this.WAKE_GREETING}**`);
+
+    const resumeListeningAfter = () => {
+      setTimeout(() => {
+        if (this.isOverlayOpen()) {
+          this.enterListeningMode("", true);
+        }
+      }, 250);
+    };
+
+    if (!this.autoSpeak) {
+      resumeListeningAfter();
+      return;
+    }
+
+    // Play pre-cached cute female greeting instantly (0ms delay!) if ready
+    if (this.cachedGreetingBlob && this.cachedGreetingStyle === (this.voiceStyle || "cute_vi")) {
+      try {
+        this.stopSpeaking();
+        this.ttsCancelled = false;
+        this.setState("speaking");
+        const url = URL.createObjectURL(this.cachedGreetingBlob);
+        this.currentAudioUrl = url;
+        const audio = new Audio(url);
+        audio.volume = typeof SiriSkills !== "undefined" ? SiriSkills.volume : 1.0;
+        const curStyle = this.voiceStyle || "cute_vi";
+        if (curStyle === "cute_vi" || curStyle === "cute_en") {
+          audio.preservesPitch = false;
+          audio.mozPreservesPitch = false;
+          audio.webkitPreservesPitch = false;
+          audio.playbackRate = 1.1;
+        } else {
+          audio.preservesPitch = true;
+          audio.playbackRate = 1.03;
+        }
+        this.currentAudio = audio;
+        await new Promise((resolve) => {
+          audio.onended = resolve;
+          audio.onerror = resolve;
+          audio.play().catch(resolve);
+        });
+        URL.revokeObjectURL(url);
+        this.currentAudioUrl = null;
+        this.currentAudio = null;
+        if (!this.ttsCancelled) resumeListeningAfter();
+        return;
+      } catch {}
+    }
+
+    // Fallback to normal cute female TTS endpoint
+    this.speakResponse(this.WAKE_GREETING, resumeListeningAfter);
+  },
+
   setVoiceStyle(style) {
     this.voiceStyle = style || "cute_vi";
+    this.cachedGreetingBlob = null;
     localStorage.setItem("nexora_voice_style", this.voiceStyle);
     this.syncControlsUI();
+    this.preloadGreetingAudio();
     const labelMap = {
       cute_vi: "🌸 Giọng Nữ Đáng Yêu (Ngọt ngào)",
       sweet_vi: "💖 Giọng Nữ Dịu Dàng (Tự nhiên)",
@@ -537,14 +622,14 @@ const VoiceAssistant = {
     this.startRecognition();
   },
 
-  enterListeningMode(initialText = "") {
+  enterListeningMode(initialText = "", preserveResponse = false) {
     this.clearTimers();
     this.stopSpeaking();
     this.activeCommandText = initialText.trim();
     this.commandCapturedAt = Date.now();
     this.setState("listening");
     this.updateTranscriptUI(this.activeCommandText, true);
-    this.updateResponseUI("");
+    if (!preserveResponse) this.updateResponseUI("");
     this.startMicVisualizer();
     this.startRecognition();
 
@@ -645,30 +730,25 @@ const VoiceAssistant = {
         const combinedLatest = (finalSeg + " " + interimSeg).trim();
         if (!combinedLatest) return;
 
-        // MODE 1: STANDBY — Listen silently for "Hey Siri" / "Hey Nexora"
+        // MODE 1: STANDBY — Listen silently for "Hey Siri" / "Hey Seri" / "Seri" / "Hey Nexora"
         if (this.state === "standby") {
-          const wake = this.extractWakeWord(combinedLatest);
+          const cleanLatest = this.dedupeTranscript(combinedLatest);
+          const wake = this.extractWakeWord(cleanLatest);
           if (wake.triggered) {
-            this.playWakeChime();
-            this.openOverlay();
-            this.state = "listening";
-            this.setState("listening");
-            this.startMicVisualizer();
-            this.activeCommandText = wake.command;
-            this.updateTranscriptUI(this.activeCommandText || "Vâng, tôi đang nghe...", true);
-            this.updateResponseUI("");
-
-            if (wake.command) {
-              // User spoke wake word + command in one breath; wait briefly for sentence completion
+            if (wake.command && wake.command.length >= 2) {
+              // User spoke wake word + command in one breath -> answer immediately
+              this.playWakeChime();
+              this.openOverlay();
+              this.state = "listening";
+              this.setState("listening");
+              this.startMicVisualizer();
+              this.activeCommandText = wake.command;
+              this.updateTranscriptUI(this.activeCommandText, true);
+              this.updateResponseUI("");
               this.scheduleAutoSend(1450);
             } else {
-              // Restart fresh recognition session cleanly so user's upcoming question doesn't carry the wake word
-              this.restartRecognitionNow();
-              this.noSpeechTimer = setTimeout(() => {
-                if (this.state === "listening" && !this.activeCommandText.trim()) {
-                  this.closeOverlay();
-                }
-              }, 9000);
+              // User called "Hey Seri" / "Seri" -> ALWAYS reply "Dạ, chủ nhân có yêu cầu gì ạ?" then listen!
+              this.respondToWakeCall(cleanLatest);
             }
           }
           return;
@@ -689,8 +769,21 @@ const VoiceAssistant = {
             if (event.results[i].isFinal) fullFinal += (fullFinal ? " " : "") + t;
             else fullInterim += (fullInterim ? " " : "") + t;
           }
-          let candidate = (fullFinal + " " + fullInterim).trim();
+          let rawCandidate = this.dedupeTranscript((fullFinal + " " + fullInterim).trim());
 
+          // If user simply says "Hey Seri" / "Seri" while listening -> reply "Dạ, chủ nhân có yêu cầu gì ạ?"
+          if (this.standaloneWakeRegex.test(rawCandidate)) {
+            this.updateTranscriptUI(rawCandidate, !!fullInterim);
+            if (this.silenceTimer) clearTimeout(this.silenceTimer);
+            this.silenceTimer = setTimeout(() => {
+              if (this.state === "listening" && !this.activeCommandText.trim()) {
+                this.respondToWakeCall(rawCandidate);
+              }
+            }, fullInterim ? 950 : 450);
+            return;
+          }
+
+          let candidate = rawCandidate;
           // Strip wake word if it's still at the front of the same recognition session
           const wakeCheck = this.extractWakeWord(candidate);
           if (wakeCheck.triggered) {

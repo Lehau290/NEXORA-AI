@@ -322,6 +322,14 @@ const SiriSkills = {
     const p = text.toLowerCase();
     if (!text) return { handled: false };
 
+    // === 0. STANDALONE WAKE CALL ("Hey Siri", "Hey Seri", "Siri", "Seri") ===
+    if (/^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i.test(text)) {
+      return {
+        handled: true,
+        replyText: "Dạ, chủ nhân có yêu cầu gì ạ?"
+      };
+    }
+
     // === ADVANCED 1: SHORTCUTS ===
     if (p.includes("phím tắt") || p.includes("shortcut") || p.includes("chế độ ngủ") || p.includes("buổi sáng") || p.includes("tập trung làm việc")) {
       const shortcuts = this._load(this.STORAGE_KEYS.SHORTCUTS, []);
