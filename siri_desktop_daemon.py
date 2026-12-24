@@ -221,6 +221,16 @@ def fetch_weather_text(city_raw: str) -> str:
         return "Dạ em chưa kết nối được máy chủ thời tiết lúc này ạ."
 
 
+END_CHAT_PATTERNS = re.compile(
+    r"(?:tạm\s+biệt|bye|thôi\s+nhé|thôi\s+nha|kết\s+thúc|dừng\s+nói\s+chuyện|nghỉ\s+đi|im\s+lặng\s+đi|cảm\s+ơn\s+(?:em|seri|siri)\s+nhiều$)",
+    re.I,
+)
+
+# Multi-turn short-term conversation memory for natural continuous voice chat
+CONVERSATION_HISTORY = []
+MAX_HISTORY_MESSAGES = 12
+
+
 def handle_command(command: str) -> str:
     cmd = (command or "").strip()
     p = cmd.lower()
@@ -309,8 +319,19 @@ def handle_command(command: str) -> str:
 
     try:
         provider = get_ai_provider("gemini")
-        res = provider.generate(prompt=cmd, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL)
-        return (res.get("text") or "").strip() or "Dạ em chưa nghe rõ, chủ nhân hỏi lại giúp em nhé!"
+        messages = list(CONVERSATION_HISTORY[-MAX_HISTORY_MESSAGES:]) + [{"role": "user", "content": cmd}]
+        parts = list(provider.stream_generate(messages, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL))
+        answer = "".join(parts).strip()
+        if not answer:
+            res = provider.generate(prompt=cmd, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL)
+            answer = (res.get("text") or "").strip()
+        if answer:
+            CONVERSATION_HISTORY.append({"role": "user", "content": cmd})
+            CONVERSATION_HISTORY.append({"role": "assistant", "content": answer})
+            if len(CONVERSATION_HISTORY) > MAX_HISTORY_MESSAGES:
+                del CONVERSATION_HISTORY[:-MAX_HISTORY_MESSAGES]
+            return answer
+        return "Dạ em chưa nghe rõ, chủ nhân hỏi lại giúp em nhé!"
     except Exception as e:
         log(f"AI error: {e}")
         return "Dạ hiện em chưa kết nối được tới máy chủ AI, chủ nhân kiểm tra mạng giúp em nhé."
@@ -404,10 +425,48 @@ def main():
     listener = ContinuousMicListener()
     listener.calibrate_noise()
     play_chime(523, 784)
-    speak_female("Dạ, trợ lý Seri chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Seri hoặc Seri bất cứ lúc nào nhé!")
+    speak_female("Dạ, trợ lý Seri chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Seri hoặc Seri để trò chuyện liên tục bất cứ lúc nào nhé!")
+
+    in_conversation = False
 
     while True:
         try:
+            # In continuous conversation mode, listen up to 18s without needing wake word!
+            if in_conversation:
+                heard = listener.listen_once(wait_timeout=18.0, max_phrase_sec=10.0, silence_stop_sec=1.2)
+                if not heard:
+                    log("[Kết thúc phiên hội thoại liên tục do im lặng 18s -> quay về chế độ chờ Hey Seri]")
+                    in_conversation = False
+                    continue
+
+                log(f"[Hội thoại liên tục - Chủ nhân]: {heard}")
+
+                # Check if user wants to pause/end continuous conversation
+                if END_CHAT_PATTERNS.search(heard):
+                    log("[Chủ nhân kết thúc cuộc trò chuyện -> về chế độ chờ]")
+                    speak_female("Dạ, em tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Seri ạ.")
+                    in_conversation = False
+                    continue
+
+                # If user says standalone "Hey Seri" again during conversation
+                if STANDALONE_WAKE.match(heard):
+                    play_chime(523, 784)
+                    speak_female(GREETING_TEXT, use_cached_greeting=True)
+                    continue
+
+                # Strip wake word prefix if user accidentally repeated it
+                _, stripped = extract_wake_word(heard)
+                query = stripped if stripped else heard
+
+                play_chime(659, 659)
+                reply = handle_command(query)
+                if reply:
+                    log(f"[Seri trả lời]: {reply}")
+                    speak_female(reply)
+                time.sleep(0.25)
+                continue
+
+            # STANDBY MODE: Wait silently for "Hey Seri" / "Seri"
             heard = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.95)
             if not heard:
                 continue
@@ -417,31 +476,21 @@ def main():
             if not triggered:
                 continue
 
+            # Wake up into continuous multi-turn conversation mode!
+            in_conversation = True
             if inline_cmd:
-                # One-breath command: "Hey Seri giá vàng hôm nay bao nhiêu?"
-                log(f"[Lệnh 1 hơi]: {inline_cmd}")
+                log(f"[Lệnh 1 hơi -> vào hội thoại liên tục]: {inline_cmd}")
                 play_chime(659, 880)
                 reply = handle_command(inline_cmd)
                 if reply:
                     log(f"[Seri trả lời]: {reply}")
                     speak_female(reply)
+                time.sleep(0.25)
             else:
-                # Standalone "Hey Seri" / "Seri" -> ALWAYS reply "Dạ, chủ nhân có yêu cầu gì ạ?" then listen!
-                log(f"[Đánh thức]: {heard} -> {GREETING_TEXT}")
+                log(f"[Đánh thức -> vào hội thoại liên tục]: {heard} -> {GREETING_TEXT}")
                 play_chime(523, 784)
                 speak_female(GREETING_TEXT, use_cached_greeting=True)
-
-                # Listen for master's request (up to 9s wait)
-                request_text = listener.listen_once(wait_timeout=9.0, max_phrase_sec=9.0, silence_stop_sec=1.25)
-                if not request_text:
-                    log("[Hết thời gian chờ yêu cầu]")
-                    continue
-                log(f"[Yêu cầu chủ nhân]: {request_text}")
-                play_chime(659, 659)
-                reply = handle_command(request_text)
-                if reply:
-                    log(f"[Seri trả lời]: {reply}")
-                    speak_female(reply)
+                time.sleep(0.25)
         except KeyboardInterrupt:
             log("Đã dừng NEXORA Siri Background Daemon.")
             break

@@ -494,10 +494,14 @@ const VoiceAssistant = {
     }
 
     if (hintText) {
-      if (newState === "listening") hintText.textContent = "Nói câu hỏi của bạn • Chạm quả cầu để gửi ngay";
+      if (newState === "listening") {
+        hintText.textContent = this.continuousFollowUp
+          ? "♾️ Đang trò chuyện liên tục — cứ nói tiếp tự nhiên (nói 'Tạm biệt' để nghỉ)"
+          : "Nói câu hỏi của bạn • Chạm quả cầu để gửi ngay";
+      }
       else if (newState === "thinking") hintText.textContent = "Đang kết nối Google Gemini...";
-      else if (newState === "speaking") hintText.textContent = "Chạm quả cầu bất cứ lúc nào để ngắt lời & hỏi tiếp";
-      else hintText.textContent = 'Nói "Hey Siri" / "Hey Nexora" hoặc chạm quả cầu để nói';
+      else if (newState === "speaking") hintText.textContent = "Chạm quả cầu bất cứ lúc nào để ngắt lời & nói tiếp";
+      else hintText.textContent = 'Nói "Hey Seri" / "Seri" hoặc chạm quả cầu để trò chuyện';
     }
 
     if (micBtn) {
@@ -633,19 +637,20 @@ const VoiceAssistant = {
     this.startMicVisualizer();
     this.startRecognition();
 
-    // If user stays completely silent for 9s after waking Siri, gently go back to standby
+    // In continuous conversation mode, give a comfortable 20s think pause before returning to standby
+    const waitMs = this.continuousFollowUp ? 20000 : 10000;
     this.noSpeechTimer = setTimeout(() => {
       if (this.state === "listening" && !this.activeCommandText.trim()) {
-        this.updateTranscriptUI("Chưa nghe rõ câu hỏi — chạm quả cầu hoặc gọi 'Hey Siri' lại nhé.", true);
+        this.updateTranscriptUI("Chưa nghe thấy câu tiếp theo — chạm quả cầu hoặc gọi 'Hey Seri' lại nhé.", true);
         if (this.wakeWordEnabled) {
           setTimeout(() => {
             if (this.state === "listening" && !this.activeCommandText.trim()) {
               this.closeOverlay();
             }
-          }, 1800);
+          }, 2000);
         }
       }
-    }, 9000);
+    }, waitMs);
   },
 
   stopListeningOnly() {
@@ -854,6 +859,22 @@ const VoiceAssistant = {
     const cleanPrompt = (promptText || "").trim();
     if (!cleanPrompt) return;
 
+    // Graceful stop phrase to end continuous voice conversation
+    if (/(?:tạm\s+biệt|thôi\s+nhé|thôi\s+nha|kết\s+thúc\s+cuộc\s+trò\s+chuyện|dừng\s+nói\s+chuyện|nghỉ\s+đi|im\s+lặng\s+đi)/i.test(cleanPrompt)) {
+      this.clearTimers();
+      this.stopRecognition();
+      this.stopMicVisualizer();
+      const byeMsg = "Dạ, em tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Seri ạ.";
+      this.updateTranscriptUI(cleanPrompt, false);
+      this.updateResponseUI(`🌸 ${byeMsg}`);
+      if (this.autoSpeak) {
+        this.speakResponse(byeMsg, () => this.closeOverlay());
+      } else {
+        setTimeout(() => this.closeOverlay(), 1000);
+      }
+      return;
+    }
+
     this.clearTimers();
     this.stopRecognition(); // Stop mic BEFORE AI responds to prevent echo loop
     this.stopMicVisualizer();
@@ -963,12 +984,12 @@ const VoiceAssistant = {
       return;
     }
     if (this.continuousFollowUp) {
-      // Wait 450ms for speaker echo to decay, then listen for follow-up question
+      // Keep last response visible on screen and immediately listen for next turn!
       setTimeout(() => {
         if (this.isOverlayOpen() && this.state !== "listening") {
-          this.enterListeningMode("");
+          this.enterListeningMode("", true);
         }
-      }, 450);
+      }, 350);
     } else if (this.wakeWordEnabled) {
       this.closeOverlay();
     } else {
