@@ -141,10 +141,22 @@
           <span class="text-[10px] text-cyan-400/80 font-bold">V3.1 PRO</span>
         </div>
         <!-- Primary Action: New Chat -->
-        <button id="btn-sidebar-new-chat" class="w-full py-2.5 px-3.5 mb-5 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold shadow-lg shadow-[#7C5CFC]/20 hover:shadow-[#7C5CFC]/35 transition-all flex items-center justify-center gap-2">
+        <button id="btn-sidebar-new-chat" class="w-full py-2.5 px-3.5 mb-2.5 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold shadow-lg shadow-[#7C5CFC]/20 hover:shadow-[#7C5CFC]/35 transition-all flex items-center justify-center gap-2">
           <i data-lucide="plus-circle" class="w-4 h-4"></i>
           <span>Cuộc Trò Chuyện Mới</span>
         </button>
+
+        <!-- Primary Action: iPhone Siri-style Hands-Free Voice -->
+        <div class="flex gap-1.5 mb-4">
+          <button type="button" onclick="VoiceAssistant.activateDirectListening()" class="flex-1 py-2 px-3 rounded-xl bg-slate-900/80 hover:bg-[#7C5CFC]/20 border border-[#22D3EE]/30 text-cyan-200 text-xs font-semibold transition-all flex items-center justify-center gap-1.5" title="Nói chuyện trực tiếp với AI (Alt + S)">
+            <i data-lucide="mic" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
+            <span>Nói Với AI</span>
+          </button>
+          <button type="button" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-400/40 text-slate-300 hover:text-emerald-300 text-[11px] font-semibold transition-all flex items-center gap-1" title='Bật chế độ tự nghe "Hey Siri" / "Hey Nexora"'>
+            <i data-lucide="audio-waveform" class="w-3.5 h-3.5"></i>
+            <span>Siri</span>
+          </button>
+        </div>
 
         <!-- Navigation Menu Links -->
         <nav class="space-y-1 mb-4 flex-shrink-0">
@@ -587,6 +599,12 @@
 
           <!-- Chat Header Actions -->
           <div class="flex items-center gap-2">
+            <!-- Hey Siri / Hands-Free Voice Wake-Word Toggle -->
+            <button type="button" id="btn-hey-siri-toggle" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-2.5 py-1.5 rounded-xl bg-slate-900/60 hover:bg-[#7C5CFC]/20 border border-white/10 text-slate-300 hover:text-cyan-200 transition-all flex items-center gap-1.5 text-xs font-semibold" title='Bật chế độ gọi rảnh tay: nói "Hey Siri" hoặc "Hey Nexora" để AI tự trả lời bằng giọng nói'>
+              <span id="btn-hey-siri-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+              <i data-lucide="audio-waveform" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
+              <span id="btn-hey-siri-label" class="hidden sm:inline">Hey Siri</span>
+            </button>
             <!-- AI Adaptive Memory / Self-Learning (ChatGPT & Gemini Memory) -->
             <button onclick="Chat.openMemoryModal()" class="p-2 rounded-xl bg-slate-900/60 hover:bg-[#7C5CFC]/20 text-slate-400 hover:text-[#22D3EE] transition-colors relative" title="Bộ nhớ tự học của AI (AI Memory & Self-Learning)">
               <i data-lucide="brain" class="w-4 h-4"></i>
@@ -648,8 +666,8 @@
                     <i data-lucide="image" class="w-4 h-4"></i>
                   </button>
 
-                  <!-- Voice Input (Speech-to-text) -->
-                  <button type="button" id="btn-voice-input" onclick="Chat.toggleVoiceInput()" class="p-2 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-emerald-400 transition-colors" title="Nhập liệu bằng giọng nói (Voice to Text)">
+                  <!-- Voice Input (iPhone Siri Mode - Click to Speak & Auto Reply) -->
+                  <button type="button" id="btn-voice-input" onclick="Chat.toggleVoiceInput()" class="p-2 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-[#22D3EE] transition-colors" title="Nói chuyện trực tiếp với AI bằng giọng nói (Alt + S)">
                     <i data-lucide="mic" class="w-4 h-4"></i>
                   </button>
 
@@ -1547,9 +1565,94 @@
     </div>
     <img src="static/images/mascot/rope-maid-source-1192x1320.png" alt="Nexora Mascot Maid" class="dsh-mascot-img cursor-pointer transition-transform hover:scale-110 active:scale-95" onclick="HarnessOS.interactMascot()" title="Bấm để được cô hầu gái dễ thương chăm sóc!">
   </div>
+  <!-- ============================================================
+       IPHONE SIRI-STYLE FLOATING VOICE ASSISTANT OVERLAY & STANDBY PILL
+       ============================================================ -->
+  <!-- Floating Standby Pill (visible when "Hey Siri" wake-word listening is ON) -->
+  <div id="siri-standby-pill" class="hidden fixed bottom-5 left-5 z-50 items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#0E121D]/92 backdrop-blur-xl border border-[#22D3EE]/40 shadow-[0_0_25px_rgba(34,211,238,0.25)] text-xs text-cyan-200">
+    <button type="button" onclick="VoiceAssistant.activateDirectListening()" class="flex items-center gap-2 hover:text-white transition-colors" title="Chạm để nói ngay hoặc gọi 'Hey Siri'">
+      <span class="relative flex h-2.5 w-2.5">
+        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
+        <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-400"></span>
+      </span>
+      <span class="font-semibold">Đang nghe "Hey Siri" / "Hey Nexora"...</span>
+    </button>
+    <button type="button" onclick="VoiceAssistant.toggleWakeWordMode()" class="ml-1 px-2 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 text-[10px] font-bold transition-colors">
+      Tắt
+    </button>
+  </div>
+
+  <!-- Full Siri Aurora Orb Overlay -->
+  <div id="siri-voice-overlay" class="fixed inset-0 z-[100] hidden items-center justify-center p-4 bg-[#070910]/82 backdrop-blur-2xl view-transition">
+    <div class="relative w-full max-w-xl rounded-3xl bg-[#111522]/90 border border-white/10 shadow-[0_0_80px_rgba(124,92,252,0.3)] p-6 sm:p-8 flex flex-col items-center text-center gap-5">
+      <!-- Close Button -->
+      <button type="button" onclick="VoiceAssistant.closeOverlay()" class="absolute top-4 right-4 p-2 rounded-xl bg-slate-900/70 hover:bg-slate-800 text-slate-400 hover:text-white transition-colors" title="Đóng (Esc)">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+
+      <!-- Top Badge -->
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gradient-to-r from-[#7C5CFC]/20 to-[#22D3EE]/20 border border-[#22D3EE]/30 text-[11px] font-mono text-cyan-200 tracking-wider uppercase">
+        <i data-lucide="sparkles" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
+        <span>NEXORA VOICE • HEY SIRI MODE</span>
+      </div>
+
+      <!-- Animated Siri Aurora Glowing Orb -->
+      <div id="siri-orb-wrapper" class="siri-orb-wrapper my-2" onclick="VoiceAssistant.handleOrbTap()" title="Chạm để nói / gửi ngay / ngắt lời AI">
+        <div class="siri-orb-glow"></div>
+        <div class="siri-orb-ring"></div>
+        <div id="siri-orb-core" class="siri-orb-core">
+          <div class="relative z-10 flex items-center gap-1">
+            <span class="siri-wave-bar"></span>
+            <span class="siri-wave-bar"></span>
+            <span class="siri-wave-bar"></span>
+            <span class="siri-wave-bar"></span>
+            <span class="siri-wave-bar"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Status & Hint -->
+      <div>
+        <h3 id="siri-status-label" class="text-lg sm:text-xl font-extrabold text-white tracking-tight">Tôi đang lắng nghe bạn...</h3>
+        <p id="siri-orb-hint" class="text-xs text-slate-400 mt-1">Nói câu hỏi của bạn • Chạm quả cầu để gửi ngay</p>
+      </div>
+
+      <!-- Live User Transcript -->
+      <div id="siri-live-transcript" class="w-full px-4 py-3 rounded-2xl bg-slate-900/75 border border-white/10 text-sm text-slate-200 min-h-[52px] flex items-center justify-center">
+        <span class="text-slate-500 italic">Ví dụ: "Hôm nay giúp tôi lên kế hoạch học Python..."</span>
+      </div>
+
+      <!-- Live AI Response Preview -->
+      <div id="siri-live-response-box" class="hidden w-full text-left px-4 py-3.5 rounded-2xl bg-[#161B2B]/90 border border-[#7C5CFC]/30 max-h-52 overflow-y-auto">
+        <div class="text-[10px] font-bold uppercase tracking-wider text-[#22D3EE] mb-1.5 flex items-center gap-1.5">
+          <span>✨ Phản hồi từ NEXORA AI</span>
+        </div>
+        <div id="siri-live-response" class="markdown-body text-xs sm:text-sm text-slate-200 leading-relaxed"></div>
+      </div>
+
+      <!-- Controls Row -->
+      <div class="w-full pt-3 border-t border-white/5 flex flex-wrap items-center justify-center gap-2 text-[11px]">
+        <button type="button" id="siri-btn-wake-toggle" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-white/10 text-slate-300 font-semibold transition-all">
+          🎙️ "Hey Siri": TẮT
+        </button>
+        <button type="button" id="siri-btn-autospeak" onclick="VoiceAssistant.toggleAutoSpeak()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-emerald-400/50 text-emerald-300 font-semibold transition-all">
+          🔊 Tự đọc: BẬT
+        </button>
+        <button type="button" id="siri-btn-followup" onclick="VoiceAssistant.toggleContinuousFollowUp()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-[#7C5CFC]/60 text-violet-300 font-semibold transition-all">
+          ♾️ Hỏi tiếp: BẬT
+        </button>
+        <select id="siri-lang-select" onchange="VoiceAssistant.setLanguage(this.value)" class="px-2.5 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 text-slate-200 font-semibold focus:outline-none focus:border-[#22D3EE]">
+          <option value="vi-VN">🇻🇳 Tiếng Việt</option>
+          <option value="en-US">🇺🇸 English</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="static/js/api.js"></script>
   <script src="static/js/chat.js"></script>
+  <script src="static/js/voice_assistant.js"></script>
   <script src="static/js/agents.js"></script>
   <script src="static/js/workflow.js"></script>
   <script src="static/js/studio.js"></script>

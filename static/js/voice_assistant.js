@@ -1,0 +1,888 @@
+// ============================================================
+// NEXORA AI - iPhone Siri-Style Hands-Free Voice Assistant
+// Wake words: "Hey Siri", "Hay Seri", "Hey Nexora", "Này Nexora", "Nexora ơi"
+// Supports: Continuous Wake-Word Listening, Push-to-Talk, Live Transcript,
+//           Streaming AI Response & Natural Vietnamese Sentence-Chunked TTS
+// ============================================================
+
+const VoiceAssistant = {
+  state: "idle", // 'idle' | 'standby' | 'listening' | 'thinking' | 'speaking'
+  wakeWordEnabled: false,
+  autoSpeak: true,
+  continuousFollowUp: true,
+  lang: "vi-VN",
+
+  recognition: null,
+  restartTimer: null,
+  silenceTimer: null,
+  noSpeechTimer: null,
+  ttsKeepAliveTimer: null,
+  audioCtx: null,
+  micStream: null,
+  analyser: null,
+  levelAnimFrame: null,
+
+  activeCommandText: "",
+  commandCapturedAt: 0,
+  ignoreNextEnd: false,
+  ttsQueue: [],
+  ttsCancelled: false,
+  availableVoices: [],
+
+  // Flexible wake-word patterns covering both Vietnamese & English ASR transcriptions
+  wakeRegexList: [
+    /(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:siri|seri|si\s*ri|se\s*ri|cd|xiri|xi\s*ri|nexora|net\s*sora|nec\s*sora|nét\s*xô\s*ra|néc\s*xô\s*ra|nê\s*xô\s*ra|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:siri|seri|nexora|trợ\s*lý|ai)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:hey\s*siri|hay\s*seri|hey\s*nexora)(?:[\s,.:;!?]+|$)/i
+  ],
+
+  init() {
+    this.autoSpeak = localStorage.getItem("nexora_voice_autospeak") !== "false";
+    this.continuousFollowUp = localStorage.getItem("nexora_voice_followup") !== "false";
+    this.lang = localStorage.getItem("nexora_voice_lang") || "vi-VN";
+
+    this.loadVoices();
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.onvoiceschanged = () => this.loadVoices();
+    }
+
+    // Global keyboard shortcuts: Alt + S to summon Siri overlay, Esc to close
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        this.activateDirectListening();
+      } else if (e.key === "Escape" && this.isOverlayOpen()) {
+        this.closeOverlay();
+      }
+    });
+
+    this.syncControlsUI();
+  },
+
+  isSupported() {
+    return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  },
+
+  loadVoices() {
+    if (!("speechSynthesis" in window)) return;
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (voices.length) {
+      this.availableVoices = voices;
+    }
+  },
+
+  pickBestVoice(langCode) {
+    if (!this.availableVoices.length) this.loadVoices();
+    const prefix = (langCode || "vi-VN").toLowerCase().slice(0, 2);
+    const matching = this.availableVoices.filter(v => (v.lang || "").toLowerCase().startsWith(prefix));
+    if (!matching.length) return null;
+
+    // Prefer natural neural / Google / Microsoft Online / Apple voices
+    const preferredOrder = ["hoaimy", "namminh", "google", "natural", "linh", "online", "samantha", "aria"];
+    for (const kw of preferredOrder) {
+      const found = matching.find(v => (v.name || "").toLowerCase().includes(kw));
+      if (found) return found;
+    }
+    return matching[0];
+  },
+
+  // ------------------------------------------------------------
+  // SYNTHESIZED iOS SIRI-STYLE CHIMES (Web Audio API)
+  // ------------------------------------------------------------
+  _ensureAudioCtx() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!this.audioCtx) this.audioCtx = new AC();
+      if (this.audioCtx.state === "suspended") this.audioCtx.resume();
+      return this.audioCtx;
+    } catch {
+      return null;
+    }
+  },
+
+  playTone(freqs, durationSec = 0.14, volume = 0.08) {
+    const ctx = this._ensureAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(f, now + idx * 0.085);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.085);
+      gain.gain.exponentialRampToValueAtTime(volume, now + idx * 0.085 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.085 + durationSec);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.085);
+      osc.stop(now + idx * 0.085 + durationSec + 0.02);
+    });
+  },
+
+  playWakeChime() {
+    // Classic ascending double-chime like "Hey Siri"
+    this.playTone([523.25, 783.99], 0.16, 0.09);
+  },
+
+  playSendChime() {
+    this.playTone([659.25], 0.1, 0.06);
+  },
+
+  playCloseChime() {
+    this.playTone([587.33, 440.0], 0.12, 0.06);
+  },
+
+  // ------------------------------------------------------------
+  // MICROPHONE AUDIO LEVEL VISUALIZER (Orb Ring Reactivity)
+  // ------------------------------------------------------------
+  async startMicVisualizer() {
+    if (this.micStream || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.micStream = stream;
+      const ctx = this._ensureAudioCtx();
+      if (!ctx) return;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      this.analyser = analyser;
+
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      const loop = () => {
+        if (!this.analyser) return;
+        this.analyser.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+        const avg = sum / dataArray.length;
+        const scale = this.state === "listening" ? 1 + Math.min(0.28, avg / 140) : 1;
+        const orb = document.getElementById("siri-orb-core");
+        if (orb && this.state === "listening") {
+          orb.style.transform = `scale(${scale.toFixed(3)})`;
+        }
+        this.levelAnimFrame = requestAnimationFrame(loop);
+      };
+      this.levelAnimFrame = requestAnimationFrame(loop);
+    } catch {
+      // Fallback gracefully to CSS pulse animation if visualizer stream isn't granted
+    }
+  },
+
+  stopMicVisualizer() {
+    if (this.levelAnimFrame) {
+      cancelAnimationFrame(this.levelAnimFrame);
+      this.levelAnimFrame = null;
+    }
+    if (this.micStream) {
+      this.micStream.getTracks().forEach(t => t.stop());
+      this.micStream = null;
+    }
+    this.analyser = null;
+    const orb = document.getElementById("siri-orb-core");
+    if (orb) orb.style.transform = "";
+  },
+
+  // ------------------------------------------------------------
+  // PUBLIC CONTROLS: WAKE-WORD MODE & DIRECT SIRI ACTIVATION
+  // ------------------------------------------------------------
+  async toggleWakeWordMode() {
+    if (!this.isSupported()) {
+      showToast("Trình duyệt hiện tại không hỗ trợ nhận diện giọng nói. Hãy dùng Google Chrome, Edge hoặc Safari.", "warning");
+      return;
+    }
+
+    if (this.wakeWordEnabled) {
+      this.wakeWordEnabled = false;
+      this.stopAll();
+      showToast("Đã tắt chế độ gọi rảnh tay 'Hey Siri / Hey Nexora'.", "info");
+    } else {
+      // Ensure user is logged in to talk with AI
+      if (typeof API !== "undefined" && !API.getUser()) {
+        openModal("auth-modal");
+        showToast("Vui lòng đăng nhập để trò chuyện bằng giọng nói với AI.", "warning");
+        return;
+      }
+
+      this.wakeWordEnabled = true;
+      this.playWakeChime();
+      this.enterStandbyMode();
+      showToast("🎙️ Đã bật chế độ 'Hey Siri / Hey Nexora'! Hãy thử nói: \"Hey Siri, hôm nay thế nào?\"", "success");
+    }
+    this.syncControlsUI();
+  },
+
+  activateDirectListening() {
+    if (!this.isSupported()) {
+      showToast("Trình duyệt không hỗ trợ nhận diện giọng nói (Web Speech API). Hãy dùng Chrome hoặc Edge.", "warning");
+      return;
+    }
+    if (typeof API !== "undefined" && !API.getUser()) {
+      openModal("auth-modal");
+      showToast("Vui lòng đăng nhập trước khi nói chuyện với AI.", "warning");
+      return;
+    }
+
+    this.stopSpeaking();
+    this.playWakeChime();
+    this.openOverlay();
+    this.enterListeningMode("");
+  },
+
+  handleOrbTap() {
+    if (this.state === "speaking") {
+      // Tap Siri orb while AI is speaking -> interrupt and immediately listen!
+      this.stopSpeaking();
+      this.playWakeChime();
+      this.enterListeningMode("");
+    } else if (this.state === "listening") {
+      // If user already spoke something, send immediately; otherwise restart listen
+      const txt = this.activeCommandText.trim();
+      if (txt) {
+        this.submitVoiceQuery(txt);
+      } else {
+        this.stopListeningOnly();
+        this.closeOverlay();
+      }
+    } else if (this.state === "thinking") {
+      if (typeof Chat !== "undefined" && Chat.isStreaming) {
+        Chat.stopGenerating();
+      }
+      this.playWakeChime();
+      this.enterListeningMode("");
+    } else {
+      this.playWakeChime();
+      this.enterListeningMode("");
+    }
+  },
+
+  toggleAutoSpeak() {
+    this.autoSpeak = !this.autoSpeak;
+    localStorage.setItem("nexora_voice_autospeak", String(this.autoSpeak));
+    if (!this.autoSpeak) this.stopSpeaking();
+    this.syncControlsUI();
+    showToast(this.autoSpeak ? "🔊 Đã bật tự động đọc câu trả lời." : "🔇 Đã tắt tự động đọc câu trả lời.", "info");
+  },
+
+  toggleContinuousFollowUp() {
+    this.continuousFollowUp = !this.continuousFollowUp;
+    localStorage.setItem("nexora_voice_followup", String(this.continuousFollowUp));
+    this.syncControlsUI();
+    showToast(
+      this.continuousFollowUp
+        ? "♾️ Bật hội thoại liên tục: AI nói xong sẽ tự nghe tiếp."
+        : "🎙️ Chỉ nghe tiếp khi bạn gọi 'Hey Siri' hoặc chạm quả cầu.",
+      "info"
+    );
+  },
+
+  setLanguage(langCode) {
+    this.lang = langCode || "vi-VN";
+    localStorage.setItem("nexora_voice_lang", this.lang);
+    this.syncControlsUI();
+    if (this.state === "standby" || this.state === "listening") {
+      this.restartRecognitionNow();
+    }
+    showToast(`Đã chuyển ngôn ngữ giọng nói sang ${this.lang === "vi-VN" ? "Tiếng Việt" : "English"}.`, "info");
+  },
+
+  // ------------------------------------------------------------
+  // OVERLAY & STANDBY UI STATE
+  // ------------------------------------------------------------
+  isOverlayOpen() {
+    const el = document.getElementById("siri-voice-overlay");
+    return el && !el.classList.contains("hidden");
+  },
+
+  openOverlay() {
+    const el = document.getElementById("siri-voice-overlay");
+    if (el) {
+      el.classList.remove("hidden");
+      el.classList.add("flex");
+    }
+    this.syncControlsUI();
+    if (typeof lucide !== "undefined") lucide.createIcons();
+  },
+
+  closeOverlay() {
+    this.clearTimers();
+    this.stopSpeaking();
+    this.stopMicVisualizer();
+    this.playCloseChime();
+
+    const el = document.getElementById("siri-voice-overlay");
+    if (el) {
+      el.classList.add("hidden");
+      el.classList.remove("flex");
+    }
+
+    if (this.wakeWordEnabled) {
+      this.enterStandbyMode();
+    } else {
+      this.stopRecognition();
+      this.setState("idle");
+    }
+    this.syncControlsUI();
+  },
+
+  stopAll() {
+    this.clearTimers();
+    this.stopSpeaking();
+    this.stopRecognition();
+    this.stopMicVisualizer();
+    const el = document.getElementById("siri-voice-overlay");
+    if (el) {
+      el.classList.add("hidden");
+      el.classList.remove("flex");
+    }
+    this.setState("idle");
+    this.syncControlsUI();
+  },
+
+  setState(newState) {
+    this.state = newState;
+    const orbWrapper = document.getElementById("siri-orb-wrapper");
+    const statusText = document.getElementById("siri-status-label");
+    const hintText = document.getElementById("siri-orb-hint");
+    const micBtn = document.getElementById("btn-voice-input");
+
+    if (orbWrapper) {
+      orbWrapper.classList.remove("siri-state-listening", "siri-state-thinking", "siri-state-speaking");
+      if (newState === "listening") orbWrapper.classList.add("siri-state-listening");
+      if (newState === "thinking") orbWrapper.classList.add("siri-state-thinking");
+      if (newState === "speaking") orbWrapper.classList.add("siri-state-speaking");
+    }
+
+    if (statusText) {
+      if (newState === "listening") statusText.textContent = "Tôi đang lắng nghe bạn...";
+      else if (newState === "thinking") statusText.textContent = "NEXORA AI đang suy nghĩ...";
+      else if (newState === "speaking") statusText.textContent = "NEXORA AI đang trả lời...";
+      else if (newState === "standby") statusText.textContent = 'Đang chờ lệnh "Hey Siri" hoặc "Hey Nexora"...';
+      else statusText.textContent = "Sẵn sàng trò chuyện";
+    }
+
+    if (hintText) {
+      if (newState === "listening") hintText.textContent = "Nói câu hỏi của bạn • Chạm quả cầu để gửi ngay";
+      else if (newState === "thinking") hintText.textContent = "Đang kết nối Google Gemini...";
+      else if (newState === "speaking") hintText.textContent = "Chạm quả cầu bất cứ lúc nào để ngắt lời & hỏi tiếp";
+      else hintText.textContent = 'Nói "Hey Siri" / "Hey Nexora" hoặc chạm quả cầu để nói';
+    }
+
+    if (micBtn) {
+      micBtn.classList.toggle("bg-rose-500/20", newState === "listening");
+      micBtn.classList.toggle("text-rose-400", newState === "listening");
+      micBtn.classList.toggle("animate-pulse", newState === "listening");
+    }
+
+    this.syncControlsUI();
+  },
+
+  syncControlsUI() {
+    // Header Hey Siri toggle button
+    const headerBtn = document.getElementById("btn-hey-siri-toggle");
+    const headerLabel = document.getElementById("btn-hey-siri-label");
+    const headerDot = document.getElementById("btn-hey-siri-dot");
+    if (headerBtn) {
+      if (this.wakeWordEnabled) {
+        headerBtn.classList.add("bg-gradient-to-r", "from-[#7C5CFC]/30", "to-[#22D3EE]/30", "border-[#22D3EE]/60", "text-cyan-200");
+        headerBtn.classList.remove("bg-slate-900/60", "border-white/10", "text-slate-300");
+      } else {
+        headerBtn.classList.remove("bg-gradient-to-r", "from-[#7C5CFC]/30", "to-[#22D3EE]/30", "border-[#22D3EE]/60", "text-cyan-200");
+        headerBtn.classList.add("bg-slate-900/60", "border-white/10", "text-slate-300");
+      }
+    }
+    if (headerLabel) {
+      headerLabel.textContent = this.wakeWordEnabled ? "Hey Siri: BẬT" : "Hey Siri";
+    }
+    if (headerDot) {
+      headerDot.className = this.wakeWordEnabled
+        ? "w-2 h-2 rounded-full bg-cyan-400 animate-ping"
+        : "w-2 h-2 rounded-full bg-slate-500";
+    }
+
+    // Floating standby pill (visible whenever wakeWordEnabled && overlay is closed)
+    const pill = document.getElementById("siri-standby-pill");
+    if (pill) {
+      const showPill = this.wakeWordEnabled && !this.isOverlayOpen();
+      pill.classList.toggle("hidden", !showPill);
+      pill.classList.toggle("flex", showPill);
+    }
+
+    // Overlay buttons
+    const btnWake = document.getElementById("siri-btn-wake-toggle");
+    if (btnWake) {
+      btnWake.textContent = this.wakeWordEnabled ? '🎙️ "Hey Siri": BẬT' : '🎙️ "Hey Siri": TẮT';
+      btnWake.classList.toggle("border-[#22D3EE]/60", this.wakeWordEnabled);
+      btnWake.classList.toggle("text-cyan-300", this.wakeWordEnabled);
+    }
+
+    const btnSpeak = document.getElementById("siri-btn-autospeak");
+    if (btnSpeak) {
+      btnSpeak.textContent = this.autoSpeak ? "🔊 Tự đọc: BẬT" : "🔇 Tự đọc: TẮT";
+      btnSpeak.classList.toggle("border-emerald-400/50", this.autoSpeak);
+      btnSpeak.classList.toggle("text-emerald-300", this.autoSpeak);
+    }
+
+    const btnFollow = document.getElementById("siri-btn-followup");
+    if (btnFollow) {
+      btnFollow.textContent = this.continuousFollowUp ? "♾️ Hỏi tiếp: BẬT" : "♾️ Hỏi tiếp: TẮT";
+      btnFollow.classList.toggle("border-[#7C5CFC]/60", this.continuousFollowUp);
+      btnFollow.classList.toggle("text-violet-300", this.continuousFollowUp);
+    }
+
+    const langSelect = document.getElementById("siri-lang-select");
+    if (langSelect && langSelect.value !== this.lang) {
+      langSelect.value = this.lang;
+    }
+  },
+
+  updateTranscriptUI(text, isInterim = false) {
+    const el = document.getElementById("siri-live-transcript");
+    if (!el) return;
+    if (!text) {
+      el.innerHTML = `<span class="text-slate-500 italic">Ví dụ: "Hôm nay giúp tôi lên kế hoạch học Python..."</span>`;
+      return;
+    }
+    el.innerHTML = `<span class="${isInterim ? "text-slate-300" : "text-white font-semibold"}">"${escapeHtml(text)}"</span>`;
+  },
+
+  updateResponseUI(markdownText) {
+    const box = document.getElementById("siri-live-response-box");
+    const content = document.getElementById("siri-live-response");
+    if (!box || !content) return;
+    if (!markdownText) {
+      box.classList.add("hidden");
+      content.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    content.innerHTML = typeof Chat !== "undefined" ? Chat.parseMarkdown(markdownText) : escapeHtml(markdownText);
+    box.scrollTop = box.scrollHeight;
+  },
+
+  // ------------------------------------------------------------
+  // SPEECH RECOGNITION ENGINE (Standby Wake-Word + Active Listening)
+  // ------------------------------------------------------------
+  clearTimers() {
+    if (this.restartTimer) { clearTimeout(this.restartTimer); this.restartTimer = null; }
+    if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
+    if (this.noSpeechTimer) { clearTimeout(this.noSpeechTimer); this.noSpeechTimer = null; }
+  },
+
+  enterStandbyMode() {
+    this.clearTimers();
+    this.stopMicVisualizer();
+    this.activeCommandText = "";
+    this.setState("standby");
+    this.startRecognition();
+  },
+
+  enterListeningMode(initialText = "") {
+    this.clearTimers();
+    this.stopSpeaking();
+    this.activeCommandText = initialText.trim();
+    this.commandCapturedAt = Date.now();
+    this.setState("listening");
+    this.updateTranscriptUI(this.activeCommandText, true);
+    this.updateResponseUI("");
+    this.startMicVisualizer();
+    this.startRecognition();
+
+    // If user stays completely silent for 9s after waking Siri, gently go back to standby
+    this.noSpeechTimer = setTimeout(() => {
+      if (this.state === "listening" && !this.activeCommandText.trim()) {
+        this.updateTranscriptUI("Chưa nghe rõ câu hỏi — chạm quả cầu hoặc gọi 'Hey Siri' lại nhé.", true);
+        if (this.wakeWordEnabled) {
+          setTimeout(() => {
+            if (this.state === "listening" && !this.activeCommandText.trim()) {
+              this.closeOverlay();
+            }
+          }, 1800);
+        }
+      }
+    }, 9000);
+  },
+
+  stopListeningOnly() {
+    this.clearTimers();
+    this.stopRecognition();
+    this.stopMicVisualizer();
+  },
+
+  stopRecognition() {
+    if (this.recognition) {
+      this.ignoreNextEnd = true;
+      try {
+        this.recognition.onresult = null;
+        this.recognition.onerror = null;
+        this.recognition.onend = null;
+        this.recognition.abort();
+      } catch {}
+      this.recognition = null;
+    }
+  },
+
+  restartRecognitionNow() {
+    this.stopRecognition();
+    setTimeout(() => {
+      if (this.state === "standby" || this.state === "listening") {
+        this.startRecognition();
+      }
+    }, 220);
+  },
+
+  extractWakeWord(rawText) {
+    if (!rawText) return { triggered: false, command: "" };
+    for (const rx of this.wakeRegexList) {
+      const m = rawText.match(rx);
+      if (m) {
+        const idx = (m.index || 0) + m[0].length;
+        const after = rawText.slice(idx).replace(/^[\s,.:;!?-]+/, "").trim();
+        return { triggered: true, command: after };
+      }
+    }
+    return { triggered: false, command: "" };
+  },
+
+  startRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    // Never run mic recognition while AI is thinking or speaking
+    if (this.state !== "standby" && this.state !== "listening") return;
+
+    this.stopRecognition();
+    this.ignoreNextEnd = false;
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = this.lang;
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+
+      rec.onresult = (event) => {
+        // Combine transcript from the latest recognition window
+        let finalSeg = "";
+        let interimSeg = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const text = (res[0]?.transcript || "").trim();
+          if (res.isFinal) finalSeg += (finalSeg ? " " : "") + text;
+          else interimSeg += (interimSeg ? " " : "") + text;
+        }
+        const combinedLatest = (finalSeg + " " + interimSeg).trim();
+        if (!combinedLatest) return;
+
+        // MODE 1: STANDBY — Listen silently for "Hey Siri" / "Hey Nexora"
+        if (this.state === "standby") {
+          const wake = this.extractWakeWord(combinedLatest);
+          if (wake.triggered) {
+            this.playWakeChime();
+            this.openOverlay();
+            this.state = "listening";
+            this.setState("listening");
+            this.startMicVisualizer();
+            this.activeCommandText = wake.command;
+            this.updateTranscriptUI(this.activeCommandText || "Vâng, tôi đang nghe...", true);
+            this.updateResponseUI("");
+
+            if (wake.command) {
+              // User spoke wake word + command in one breath; wait briefly for sentence completion
+              this.scheduleAutoSend(1450);
+            } else {
+              // Restart fresh recognition session cleanly so user's upcoming question doesn't carry the wake word
+              this.restartRecognitionNow();
+              this.noSpeechTimer = setTimeout(() => {
+                if (this.state === "listening" && !this.activeCommandText.trim()) {
+                  this.closeOverlay();
+                }
+              }, 9000);
+            }
+          }
+          return;
+        }
+
+        // MODE 2: ACTIVE LISTENING — Capture user's question live
+        if (this.state === "listening") {
+          if (this.noSpeechTimer) {
+            clearTimeout(this.noSpeechTimer);
+            this.noSpeechTimer = null;
+          }
+
+          // Reconstruct full spoken utterance in current session
+          let fullFinal = "";
+          let fullInterim = "";
+          for (let i = 0; i < event.results.length; i++) {
+            const t = (event.results[i][0]?.transcript || "").trim();
+            if (event.results[i].isFinal) fullFinal += (fullFinal ? " " : "") + t;
+            else fullInterim += (fullInterim ? " " : "") + t;
+          }
+          let candidate = (fullFinal + " " + fullInterim).trim();
+
+          // Strip wake word if it's still at the front of the same recognition session
+          const wakeCheck = this.extractWakeWord(candidate);
+          if (wakeCheck.triggered) {
+            candidate = wakeCheck.command;
+          }
+
+          if (candidate) {
+            this.activeCommandText = candidate;
+            this.updateTranscriptUI(candidate, !!fullInterim);
+            // Auto-send after 1.35s of silence once user finishes speaking
+            this.scheduleAutoSend(fullInterim ? 1700 : 1200);
+          }
+        }
+      };
+
+      rec.onerror = (event) => {
+        const err = event.error || "";
+        if (err === "not-allowed" || err === "service-not-allowed") {
+          this.wakeWordEnabled = false;
+          this.stopAll();
+          showToast("Trình duyệt chưa được cấp quyền Micro. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ và cho phép Microphone.", "error");
+        } else if (err === "audio-capture") {
+          this.wakeWordEnabled = false;
+          this.stopAll();
+          showToast("Không tìm thấy thiết bị Microphone trên máy của bạn.", "error");
+        }
+        // 'no-speech' and 'aborted' are normal in continuous wake-word mode; onend handles restart
+      };
+
+      rec.onend = () => {
+        if (this.ignoreNextEnd) return;
+        if (this.state === "standby" || this.state === "listening") {
+          // If we already captured a question when browser ended recognition, submit it right away!
+          if (this.state === "listening" && this.activeCommandText.trim()) {
+            this.submitVoiceQuery(this.activeCommandText.trim());
+            return;
+          }
+          // Otherwise silently keep background/active recognition alive
+          this.restartTimer = setTimeout(() => {
+            if (this.state === "standby" || this.state === "listening") {
+              this.startRecognition();
+            }
+          }, 300);
+        }
+      };
+
+      this.recognition = rec;
+      rec.start();
+    } catch (e) {
+      console.warn("SpeechRecognition start warning:", e);
+    }
+  },
+
+  scheduleAutoSend(delayMs = 1350) {
+    if (this.silenceTimer) clearTimeout(this.silenceTimer);
+    this.silenceTimer = setTimeout(() => {
+      if (this.state === "listening" && this.activeCommandText.trim()) {
+        this.submitVoiceQuery(this.activeCommandText.trim());
+      }
+    }, delayMs);
+  },
+
+  // ------------------------------------------------------------
+  // SEND VOICE QUESTION TO NEXORA AI & SPEAK RESPONSE ALOUD
+  // ------------------------------------------------------------
+  async submitVoiceQuery(promptText) {
+    const cleanPrompt = (promptText || "").trim();
+    if (!cleanPrompt) return;
+
+    this.clearTimers();
+    this.stopRecognition(); // Stop mic BEFORE AI responds to prevent echo loop
+    this.stopMicVisualizer();
+    this.playSendChime();
+    this.activeCommandText = "";
+    this.setState("thinking");
+    this.updateTranscriptUI(cleanPrompt, false);
+    this.updateResponseUI("✨ *Đang tổng hợp câu trả lời...*");
+
+    // Ensure chat view is initialized so messages persist in chat history
+    if (window.location.hash !== "#/chat" && !window.location.hash.startsWith("#/chat?")) {
+      window.location.hash = "#/chat";
+      await new Promise(r => setTimeout(r, 350));
+    }
+
+    if (typeof Chat === "undefined" || typeof Chat.sendVoicePrompt !== "function") {
+      showToast("Không tìm thấy mô-đun Chat để gửi câu hỏi.", "error");
+      this.enterStandbyOrIdle();
+      return;
+    }
+
+    try {
+      const fullResponse = await Chat.sendVoicePrompt(cleanPrompt, {
+        onChunk: (accText) => {
+          if (this.isOverlayOpen()) {
+            this.updateResponseUI(accText);
+          }
+        }
+      });
+
+      if (fullResponse && this.autoSpeak && this.isOverlayOpen()) {
+        this.speakResponse(fullResponse, () => {
+          this.afterReplyComplete();
+        });
+      } else {
+        this.afterReplyComplete();
+      }
+    } catch (e) {
+      console.error("Voice query failed:", e);
+      this.updateResponseUI(`⚠️ Lỗi kết nối AI: ${e.message || "Không xác định"}`);
+      setTimeout(() => this.afterReplyComplete(), 2000);
+    }
+  },
+
+  afterReplyComplete() {
+    if (!this.isOverlayOpen()) {
+      this.enterStandbyOrIdle();
+      return;
+    }
+    if (this.continuousFollowUp) {
+      // Wait 450ms for speaker echo to decay, then listen for follow-up question
+      setTimeout(() => {
+        if (this.isOverlayOpen() && this.state !== "listening") {
+          this.enterListeningMode("");
+        }
+      }, 450);
+    } else if (this.wakeWordEnabled) {
+      this.closeOverlay();
+    } else {
+      this.setState("idle");
+    }
+  },
+
+  enterStandbyOrIdle() {
+    if (this.wakeWordEnabled) {
+      this.enterStandbyMode();
+    } else {
+      this.setState("idle");
+    }
+  },
+
+  // ------------------------------------------------------------
+  // NATURAL SENTENCE-CHUNKED TEXT-TO-SPEECH (Anti-Cutoff Engine)
+  // ------------------------------------------------------------
+  cleanMarkdownForSpeech(md) {
+    if (!md) return "";
+    return md
+      .replace(/```[\s\S]*?```/g, ". Tôi đã hiển thị đoạn mã chi tiết trên màn hình. ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+      .replace(/^\s*[-*+]\s+/gm, "• ")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/[_~>|]/g, " ")
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/\$\$?[^$]+\$\$?/g, " công thức trên màn hình ")
+      .replace(/\s+/g, " ")
+      .trim();
+  },
+
+  splitIntoSpeechChunks(text, maxLen = 190) {
+    if (!text) return [];
+    const sentences = text.split(/(?<=[.!?:;\n])\s+/).filter(Boolean);
+    const chunks = [];
+    let buf = "";
+    for (const s of sentences) {
+      if ((buf + " " + s).trim().length <= maxLen) {
+        buf = (buf ? buf + " " : "") + s;
+      } else {
+        if (buf) chunks.push(buf);
+        if (s.length <= maxLen) {
+          buf = s;
+        } else {
+          // Hard split very long run-on sentences at word boundaries
+          const words = s.split(" ");
+          let sub = "";
+          for (const w of words) {
+            if ((sub + " " + w).trim().length > maxLen) {
+              if (sub) chunks.push(sub);
+              sub = w;
+            } else {
+              sub = (sub ? sub + " " : "") + w;
+            }
+          }
+          buf = sub;
+        }
+      }
+    }
+    if (buf) chunks.push(buf);
+    return chunks;
+  },
+
+  speakResponse(markdownText, onFinished = null) {
+    if (!("speechSynthesis" in window)) {
+      if (onFinished) onFinished();
+      return;
+    }
+
+    this.stopSpeaking();
+    const cleaned = this.cleanMarkdownForSpeech(markdownText);
+    if (!cleaned) {
+      if (onFinished) onFinished();
+      return;
+    }
+
+    const chunks = this.splitIntoSpeechChunks(cleaned);
+    if (!chunks.length) {
+      if (onFinished) onFinished();
+      return;
+    }
+
+    this.ttsCancelled = false;
+    this.ttsQueue = chunks;
+    this.setState("speaking");
+
+    const voice = this.pickBestVoice(this.lang);
+
+    // Chrome bug workaround: keep speechSynthesis alive during long utterances
+    this.ttsKeepAliveTimer = setInterval(() => {
+      if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+        window.speechSynthesis.pause();
+        window.speechSynthesis.resume();
+      }
+    }, 10000);
+
+    const speakNext = () => {
+      if (this.ttsCancelled || !this.ttsQueue.length) {
+        this._clearTtsTimer();
+        if (!this.ttsCancelled && onFinished) onFinished();
+        return;
+      }
+      const sentence = this.ttsQueue.shift();
+      const utter = new SpeechSynthesisUtterance(sentence);
+      utter.lang = this.lang;
+      utter.rate = 1.04;
+      utter.pitch = 1.0;
+      if (voice) utter.voice = voice;
+
+      utter.onend = () => speakNext();
+      utter.onerror = () => speakNext();
+      window.speechSynthesis.speak(utter);
+    };
+
+    speakNext();
+  },
+
+  _clearTtsTimer() {
+    if (this.ttsKeepAliveTimer) {
+      clearInterval(this.ttsKeepAliveTimer);
+      this.ttsKeepAliveTimer = null;
+    }
+  },
+
+  stopSpeaking() {
+    this.ttsCancelled = true;
+    this.ttsQueue = [];
+    this._clearTtsTimer();
+    if ("speechSynthesis" in window) {
+      try { window.speechSynthesis.cancel(); } catch {}
+    }
+  }
+};
+
+document.addEventListener("DOMContentLoaded", () => VoiceAssistant.init());

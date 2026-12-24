@@ -333,15 +333,17 @@ const Chat = {
     return html;
   },
 
-  async sendMessage() {
-    if (this.isStreaming) return;
+  async sendMessage(options = {}) {
+    if (this.isStreaming) return "";
 
     const input = document.getElementById("chat-input");
-    const prompt = input?.value.trim();
-    if (!prompt) return;
+    const prompt = (options.overridePrompt !== undefined ? options.overridePrompt : input?.value)?.trim();
+    if (!prompt) return "";
 
-    input.value = "";
-    input.style.height = "auto";
+    if (input && options.overridePrompt === undefined) {
+      input.value = "";
+      input.style.height = "auto";
+    }
 
     // Remove welcome screen if present
     const welcome = document.querySelector("#chat-messages-container .text-center");
@@ -395,9 +397,9 @@ const Chat = {
 
     // Check if we are running in Static / GitHub Pages mode
     if (API.isStaticMode()) {
-      await this.streamClientSideResponse(prompt, liveBubble, attachedImg);
+      const staticText = await this.streamClientSideResponse(prompt, liveBubble, attachedImg, options.onChunk);
       this.finishStreaming(liveBubble, actionsSlot, null);
-      return;
+      return staticText || liveBubble?.innerText || "";
     }
 
     // Otherwise, try connecting to Python Flask Backend
@@ -428,9 +430,9 @@ const Chat = {
 
       if (!response.ok) {
         // Backend not answering SSE, fallback to instant client-side response
-        await this.streamClientSideResponse(prompt, liveBubble, attachedImg);
+        const fallbackText = await this.streamClientSideResponse(prompt, liveBubble, attachedImg, options.onChunk);
         this.finishStreaming(liveBubble, actionsSlot, null);
-        return;
+        return fallbackText || liveBubble?.innerText || "";
       }
 
       const reader = response.body.getReader();
@@ -479,6 +481,9 @@ const Chat = {
               liveBubble.innerHTML = this.parseMarkdown(accumulatedText);
               this.scrollToBottom();
             }
+            if (typeof options.onChunk === "function") {
+              options.onChunk(accumulatedText);
+            }
           } else if (eventType === "done") {
             if (dataJson.message_id) {
               savedMsgId = dataJson.message_id;
@@ -498,12 +503,21 @@ const Chat = {
         // User intentionally stopped generation
       } else {
         // Graceful fallback to client-side stream if backend fails
-        await this.streamClientSideResponse(prompt, liveBubble, attachedImg);
+        const fallbackText = await this.streamClientSideResponse(prompt, liveBubble, attachedImg, options.onChunk);
+        if (fallbackText) accumulatedText = fallbackText;
       }
     } finally {
       this.abortController = null;
       this.finishStreaming(liveBubble, actionsSlot, savedMsgId);
     }
+    return accumulatedText;
+  },
+
+  async sendVoicePrompt(prompt, { onChunk } = {}) {
+    if (!this.currentAgent) {
+      await this.startNewWithDefaultAgent();
+    }
+    return this.sendMessage({ overridePrompt: prompt, onChunk });
   },
 
   clearThinking(liveBubble) {
@@ -563,7 +577,7 @@ const Chat = {
   // -------------------------------------------------------------------
   // HIGH-SPEED CLIENT-SIDE STREAMING ENGINE (Gemini API & Smart Local Engine)
   // -------------------------------------------------------------------
-  async streamClientSideResponse(prompt, liveBubble, attachedImage = null) {
+  async streamClientSideResponse(prompt, liveBubble, attachedImage = null, onChunk = null) {
     const geminiKey = (localStorage.getItem("nexora_gemini_key") || "").trim();
 
     // 1. Direct Google Gemini High-Speed Streaming (only when user provided a personal browser key)
@@ -641,12 +655,13 @@ const Chat = {
                         liveBubble.innerHTML = this.parseMarkdown(accText);
                         this.scrollToBottom();
                       }
+                      if (typeof onChunk === "function") onChunk(accText);
                     }
                   } catch (e) {}
                 }
               }
             }
-            if (accText.trim() || this.shouldAbort) return;
+            if (accText.trim() || this.shouldAbort) return accText;
           } else {
             console.warn(`Gemini (${curModel}) response status: ${res.status}`);
           }
@@ -897,8 +912,10 @@ const Chat = {
         liveBubble.innerHTML = this.parseMarkdown(currentText);
         this.scrollToBottom();
       }
+      if (typeof onChunk === "function") onChunk(currentText);
       await new Promise(r => setTimeout(r, 6));
     }
+    return currentText;
   },
 
   generateSmartResponse(prompt) {
@@ -1438,6 +1455,10 @@ Chào bạn! Dưới đây là phần giải đáp cụ thể, chi tiết và đ
   },
 
   toggleVoiceInput() {
+    if (typeof VoiceAssistant !== "undefined") {
+      VoiceAssistant.activateDirectListening();
+      return;
+    }
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       showToast("Trình duyệt không hỗ trợ nhận diện giọng nói (Web Speech API). Hãy dùng Google Chrome hoặc Edge.", "warning");

@@ -426,3 +426,128 @@ select:-webkit-autofill {
   caret-color: #f8fafc !important;
 }
 
+/* ============================================================
+   IPHONE SIRI / APPLE INTELLIGENCE VOICE ASSISTANT ORB
+   ============================================================ */
+.siri-orb-wrapper {
+  position: relative;
+  width: 124px;
+  height: 124px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.siri-orb-glow {
+  position: absolute;
+  inset: -18px;
+  border-radius: 9999px;
+  background: conic-gradient(from 0deg, #22D3EE, #7C5CFC, #EC4899, #38BDF8, #22D3EE);
+  filter: blur(26px);
+  opacity: 0.55;
+  animation: siriSpin 7s linear infinite;
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.siri-orb-core {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  border-radius: 9999px;
+  background:
+    radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.92), rgba(34, 211, 238, 0.72) 32%, rgba(124, 92, 252, 0.88) 65%, rgba(236, 72, 153, 0.9) 100%);
+  box-shadow:
+    inset 0 0 22px rgba(255, 255, 255, 0.55),
+    0 0 36px rgba(124, 92, 252, 0.55),
+    0 0 60px rgba(34, 211, 238, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease-out;
+  overflow: hidden;
+}
+
+.siri-orb-core::before {
+  content: "";
+  position: absolute;
+  inset: -25%;
+  background: conic-gradient(from 90deg, transparent 0%, rgba(34, 211, 238, 0.85) 25%, rgba(236, 72, 153, 0.85) 50%, rgba(124, 92, 252, 0.85) 75%, transparent 100%);
+  animation: siriSpin 4.5s linear infinite;
+  mix-blend-mode: screen;
+}
+
+.siri-orb-core::after {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 28%, rgba(255, 255, 255, 0.65), transparent 60%);
+  pointer-events: none;
+}
+
+.siri-orb-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid rgba(34, 211, 238, 0.4);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.siri-state-listening .siri-orb-glow {
+  opacity: 0.9;
+  animation-duration: 3.2s;
+}
+.siri-state-listening .siri-orb-ring {
+  animation: siriPulseRing 1.6s cubic-bezier(0.2, 0.7, 0.4, 1) infinite;
+}
+.siri-state-thinking .siri-orb-glow {
+  opacity: 0.85;
+  animation-duration: 1.5s;
+}
+.siri-state-thinking .siri-orb-core::before {
+  animation-duration: 1.2s;
+}
+.siri-state-speaking .siri-orb-core {
+  animation: siriSpeakBeat 0.85s ease-in-out infinite;
+}
+.siri-state-speaking .siri-orb-glow {
+  opacity: 0.95;
+  background: conic-gradient(from 0deg, #10B981, #22D3EE, #7C5CFC, #EC4899, #10B981);
+  animation-duration: 2.4s;
+}
+
+.siri-wave-bar {
+  width: 4px;
+  height: 10px;
+  border-radius: 9999px;
+  background: linear-gradient(to top, #7C5CFC, #22D3EE);
+  animation: siriWave 1.1s ease-in-out infinite;
+}
+.siri-wave-bar:nth-child(2) { animation-delay: 0.15s; }
+.siri-wave-bar:nth-child(3) { animation-delay: 0.3s; }
+.siri-wave-bar:nth-child(4) { animation-delay: 0.45s; }
+.siri-wave-bar:nth-child(5) { animation-delay: 0.2s; }
+
+@keyframes siriSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes siriPulseRing {
+  0% { transform: scale(0.95); opacity: 0.75; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+
+@keyframes siriSpeakBeat {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.1); }
+}
+
+@keyframes siriWave {
+  0%, 100% { height: 8px; opacity: 0.55; }
+  50% { height: 26px; opacity: 1; }
+}
+
+
