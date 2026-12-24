@@ -1,0 +1,454 @@
+"""
+NEXORA AI - Windows Always-On Background Siri Voice Daemon
+Chạy ngầm 24/7 trên Windows ngay cả khi ĐÃ TẮT TRÌNH DUYỆT WEB.
+Chỉ cần nói "Hey Seri" hoặc "Seri" -> trả lời ngay bằng giọng nữ đáng yêu:
+"Dạ, chủ nhân có yêu cầu gì ạ?" và thực thi yêu cầu (Google Live + Gemini + Điều khiển Windows).
+"""
+
+import ctypes
+import io
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.parse
+import wave
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+BASE_DIR = Path(__file__).resolve().parent
+os.chdir(BASE_DIR)
+
+import numpy as np
+import requests
+import sounddevice as sd
+import speech_recognition as sr
+
+from config import Config
+from ai_service import get_ai_provider
+from web_search_service import WebSearchService
+from routes.siri_routes import _synthesize_google_female_tts, WMO_WEATHER_VI, CITY_ALIASES
+
+LOG_FILE = BASE_DIR / "siri_daemon.log"
+CACHE_DIR = Path(tempfile.gettempdir()) / "nexora_siri_audio"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
+GREETING_MP3 = CACHE_DIR / "greeting_da_chu_nhan.mp3"
+
+SAMPLE_RATE = 16000
+BLOCK_DURATION = 0.1  # 100ms chunks
+BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
+
+WAKE_PATTERNS = [
+    re.compile(r"(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(r"(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(r"(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri)(?:[\s,.:;!?]+|$)", re.I),
+]
+
+STANDALONE_WAKE = re.compile(
+    r"^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$",
+    re.I,
+)
+
+
+def log(msg: str):
+    ts = datetime.now().strftime("%H:%M:%S")
+    line = f"[{ts}] {msg}"
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def ensure_single_instance():
+    """Prevent duplicate background daemons on Windows using a named Mutex."""
+    try:
+        mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\NEXORA_SIRI_DAEMON_MUTEX")
+        ERROR_ALREADY_EXISTS = 183
+        if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            log("NEXORA Siri Daemon đã đang chạy ngầm sẵn rồi.")
+            sys.exit(0)
+        return mutex
+    except Exception:
+        return None
+
+
+def play_chime(freq1=587, freq2=880):
+    try:
+        import winsound
+        winsound.Beep(freq1, 90)
+        winsound.Beep(freq2, 110)
+    except Exception:
+        pass
+
+
+def _mci(cmd: str) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    ctypes.windll.winmm.mciSendStringW(cmd, buf, 255, 0)
+    return buf.value
+
+
+def play_mp3_file(mp3_path: Path, cute_speed: int = 1090):
+    """Play MP3 natively on Windows via winmm MCI with subtle cute female brightness."""
+    alias = f"nexora_{int(time.time() * 1000) % 100000}"
+    path_str = str(mp3_path.resolve())
+    try:
+        _mci(f'open "{path_str}" type mpegvideo alias {alias}')
+        # Subtle +9% cute female voice speed/brightness (1000 = normal)
+        if cute_speed and cute_speed != 1000:
+            _mci(f"set {alias} speed {cute_speed}")
+        _mci(f"play {alias} wait")
+    finally:
+        _mci(f"close {alias}")
+
+
+def clean_text_for_speech(text: str) -> str:
+    if not text:
+        return ""
+    text = re.sub(r"```[\s\S]*?```", ". Em đã chuẩn bị xong đoạn mã rồi ạ. ", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"[#*_~>|]", " ", text)
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def speak_female(text: str, use_cached_greeting: bool = False):
+    """Speak text aloud through PC speakers using cute female Vietnamese voice."""
+    clean = clean_text_for_speech(text)
+    if not clean:
+        return
+
+    if use_cached_greeting and GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
+        play_mp3_file(GREETING_MP3, cute_speed=1090)
+        return
+
+    try:
+        audio_bytes = _synthesize_google_female_tts(clean[:650], tl="vi")
+        if not audio_bytes:
+            return
+        tmp_mp3 = CACHE_DIR / f"reply_{int(time.time() * 1000)}.mp3"
+        tmp_mp3.write_bytes(audio_bytes)
+        try:
+            play_mp3_file(tmp_mp3, cute_speed=1090)
+        finally:
+            try:
+                tmp_mp3.unlink(missing_ok=True)
+            except Exception:
+                pass
+    except Exception as e:
+        log(f"TTS playback warning: {e}")
+
+
+def preload_greeting():
+    if GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
+        return
+    try:
+        data = _synthesize_google_female_tts(GREETING_TEXT, tl="vi")
+        if data:
+            GREETING_MP3.write_bytes(data)
+            log(f"Đã tải sẵn giọng chào nữ ({len(data)} bytes).")
+    except Exception as e:
+        log(f"Chưa preload được câu chào: {e}")
+
+
+def extract_wake_word(text: str):
+    if not text:
+        return False, ""
+    if STANDALONE_WAKE.match(text):
+        return True, ""
+    for pat in WAKE_PATTERNS:
+        m = pat.search(text)
+        if m:
+            cmd = text[m.end():].lstrip(" ,.:;!?-").strip()
+            return True, cmd
+    return False, ""
+
+
+def windows_volume_key(vk_code: int, steps: int = 4):
+    KEYEVENTF_KEYUP = 0x0002
+    for _ in range(steps):
+        ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
+        ctypes.windll.user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.03)
+
+
+def fetch_weather_text(city_raw: str) -> str:
+    city_key = city_raw.lower().strip(" .,?!-")
+    search_name = CITY_ALIASES.get(city_key, city_raw or "Ho Chi Minh City")
+    try:
+        geo = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": search_name, "count": 1, "language": "vi", "format": "json"},
+            timeout=8,
+        ).json()
+        res = (geo.get("results") or [])
+        if res:
+            lat, lon, loc = res[0]["latitude"], res[0]["longitude"], res[0].get("name", city_raw)
+        else:
+            lat, lon, loc = 10.8231, 106.6297, "Thành phố Hồ Chí Minh"
+        wx = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,relative_humidity_2m,weather_code",
+                "daily": "precipitation_probability_max",
+                "timezone": "auto",
+                "forecast_days": 1,
+            },
+            timeout=8,
+        ).json()
+        cur = wx.get("current", {})
+        desc, _ = WMO_WEATHER_VI.get(int(cur.get("weather_code", 0)), ("thời tiết ổn định", ""))
+        rain = (wx.get("daily", {}).get("precipitation_probability_max") or [0])[0]
+        return f"Dạ thời tiết tại {loc} hiện tại là {round(cur.get('temperature_2m', 0))} độ C, {desc}, độ ẩm {cur.get('relative_humidity_2m', 0)} phần trăm, khả năng mưa {rain} phần trăm ạ."
+    except Exception:
+        return "Dạ em chưa kết nối được máy chủ thời tiết lúc này ạ."
+
+
+def handle_command(command: str) -> str:
+    cmd = (command or "").strip()
+    p = cmd.lower()
+    if not cmd:
+        return GREETING_TEXT
+
+    if STANDALONE_WAKE.match(cmd):
+        return GREETING_TEXT
+
+    # 1. Stop daemon command
+    if any(k in p for k in ("tắt trợ lý ngầm", "dừng chạy ngầm", "tắt hẳn siri")):
+        speak_female("Dạ em tạm tắt chế độ chạy ngầm đây ạ. Tạm biệt chủ nhân!")
+        sys.exit(0)
+
+    # 2. Current time & date
+    if re.search(r"(mấy giờ|bây giờ là mấy|hôm nay.*(thứ mấy|ngày bao nhiêu|ngày mấy))", p):
+        now = datetime.now()
+        days = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
+        return f"Dạ bây giờ là {now.hour} giờ {now.minute:02d} phút, {days[now.weekday()]} ngày {now.day} tháng {now.month} năm {now.year} ạ."
+
+    # 3. Live Weather
+    if re.search(r"(thời tiết|trời có mưa|nhiệt độ ngoài trời)", p):
+        m = re.search(r"(?:ở|tại)\s+([a-zA-ZÀ-ỹ0-9.\s]+?)(?:\s+(?:hôm nay|bây giờ|thế nào|không|\?)|$)", cmd, re.I)
+        city = m.group(1).strip() if m else "TP.HCM"
+        return fetch_weather_text(city)
+
+    # 4. Windows real system volume control
+    if "tăng âm lượng" in p or "to hơn" in p:
+        windows_volume_key(0xAF, 5)
+        return "Dạ em đã tăng âm lượng máy tính lên rồi ạ."
+    if "giảm âm lượng" in p or "nhỏ lại" in p:
+        windows_volume_key(0xAE, 5)
+        return "Dạ em đã giảm âm lượng máy tính xuống rồi ạ."
+    if "tắt tiếng" in p or "im lặng" in p:
+        windows_volume_key(0xAD, 1)
+        return "Dạ em đã tắt tiếng hệ thống ạ."
+
+    # 5. Lock Windows screen
+    if "khóa màn hình" in p or "lock screen" in p:
+        speak_female("Dạ em khóa màn hình ngay cho chủ nhân ạ.")
+        ctypes.windll.user32.LockWorkStation()
+        return ""
+
+    # 6. Open Apps / Websites directly on Windows
+    if re.match(r"^(mở|vào|bật|khởi chạy)\s+", p):
+        apps = [
+            (["nexora", "web ai", "trang web"], "NEXORA AI", "https://nexora-ai-sprb.onrender.com", None),
+            (["youtube", "du túp"], "YouTube", "https://www.youtube.com", "https://www.youtube.com/results?search_query="),
+            (["facebook", "fb"], "Facebook", "https://www.facebook.com", None),
+            (["zalo"], "Zalo", "https://chat.zalo.me", None),
+            (["tiktok"], "TikTok", "https://www.tiktok.com", None),
+            (["gmail", "email"], "Gmail", "https://mail.google.com", None),
+            (["google maps", "bản đồ"], "Google Maps", "https://maps.google.com", None),
+            (["google"], "Google", "https://www.google.com", "https://www.google.com/search?q="),
+            (["spotify"], "Spotify", "https://open.spotify.com", None),
+            (["máy tính", "calculator"], "Máy tính Windows", "calc.exe", None),
+        ]
+        for keys, name, url, search_url in apps:
+            if any(k in p for k in keys):
+                if url == "calc.exe":
+                    os.system("start calc.exe")
+                    return "Dạ em đã mở ứng dụng Máy tính cho chủ nhân ạ."
+                target = url
+                sm = re.search(r"(?:tìm|nghe|xem|phát)\s+(.+)$", cmd, re.I)
+                if sm and search_url:
+                    target = search_url + urllib.parse.quote(sm.group(1).strip())
+                webbrowser.open(target)
+                return f"Dạ em đã mở {name} cho chủ nhân rồi ạ."
+
+    # 7. Real-time Google/Web Search + Google Gemini direct concise answer
+    web_ctx = ""
+    try:
+        force_web = bool(re.search(r"(tra google|tìm trên google|tìm kiếm|google|giá vàng|tỷ giá|tin tức|hôm nay|mới nhất)", p))
+        web_ctx, _ = WebSearchService.build_web_context(cmd, force=force_web)
+    except Exception as e:
+        log(f"Web search warning: {e}")
+
+    sys_prompt = (
+        "Bạn là Seri — trợ lý giọng nói nữ siêu đáng yêu, lễ phép của nền tảng NEXORA AI. "
+        "Hãy xưng 'em', gọi người dùng là 'chủ nhân'. "
+        "Trả lời THẲNG VÀO CÂU HỎI, cực kỳ ngắn gọn (2 đến 4 câu súc tích), dễ nghe khi đọc thành tiếng, "
+        "KHÔNG dùng tiêu đề dài dòng hay ký hiệu markdown."
+    )
+    if web_ctx:
+        sys_prompt += "\n\n" + web_ctx
+
+    try:
+        provider = get_ai_provider("gemini")
+        res = provider.generate(prompt=cmd, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL)
+        return (res.get("text") or "").strip() or "Dạ em chưa nghe rõ, chủ nhân hỏi lại giúp em nhé!"
+    except Exception as e:
+        log(f"AI error: {e}")
+        return "Dạ hiện em chưa kết nối được tới máy chủ AI, chủ nhân kiểm tra mạng giúp em nhé."
+
+
+class ContinuousMicListener:
+    """Lightweight sounddevice VAD + SpeechRecognition listener for 24/7 Windows background use."""
+
+    def __init__(self):
+        self.recognizer = sr.Recognizer()
+        self.noise_floor = 0.012
+
+    def calibrate_noise(self, seconds: float = 0.8):
+        try:
+            frames = int(SAMPLE_RATE * seconds)
+            rec = sd.rec(frames, samplerate=SAMPLE_RATE, channels=1, dtype="float32")
+            sd.wait()
+            rms = float(np.sqrt(np.mean(np.square(rec))))
+            self.noise_floor = max(0.008, min(0.06, rms * 2.2))
+            log(f"Hiệu chuẩn micro xong (ngưỡng giọng nói = {self.noise_floor:.4f}).")
+        except Exception as e:
+            log(f"Không hiệu chuẩn được micro: {e}")
+
+    def listen_once(self, wait_timeout: float = 12.0, max_phrase_sec: float = 7.5, silence_stop_sec: float = 1.05):
+        """Record one spoken utterance using VAD and return Vietnamese transcript (or '')."""
+        speech_blocks = []
+        pre_buffer = []
+        started = False
+        silent_sec = 0.0
+        elapsed_wait = 0.0
+        phrase_sec = 0.0
+
+        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE) as stream:
+            while True:
+                data, _ = stream.read(BLOCK_SIZE)
+                mono = data[:, 0]
+                rms = float(np.sqrt(np.mean(np.square(mono))))
+
+                if not started:
+                    pre_buffer.append(mono.copy())
+                    if len(pre_buffer) > 4:
+                        pre_buffer.pop(0)
+                    if rms > self.noise_floor:
+                        started = True
+                        speech_blocks.extend(pre_buffer)
+                        speech_blocks.append(mono.copy())
+                        phrase_sec = len(speech_blocks) * BLOCK_DURATION
+                    else:
+                        elapsed_wait += BLOCK_DURATION
+                        if elapsed_wait >= wait_timeout:
+                            return ""
+                else:
+                    speech_blocks.append(mono.copy())
+                    phrase_sec += BLOCK_DURATION
+                    if rms <= self.noise_floor * 0.85:
+                        silent_sec += BLOCK_DURATION
+                    else:
+                        silent_sec = 0.0
+                    if silent_sec >= silence_stop_sec or phrase_sec >= max_phrase_sec:
+                        break
+
+        if not speech_blocks or phrase_sec < 0.35:
+            return ""
+
+        pcm_float = np.concatenate(speech_blocks)
+        pcm_int16 = np.clip(pcm_float * 32767.0, -32768, 32767).astype(np.int16)
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(SAMPLE_RATE)
+            wf.writeframes(pcm_int16.tobytes())
+
+        audio_data = sr.AudioData(pcm_int16.tobytes(), SAMPLE_RATE, 2)
+        try:
+            text = self.recognizer.recognize_google(audio_data, language="vi-VN")
+            return (text or "").strip()
+        except sr.UnknownValueError:
+            return ""
+        except Exception as e:
+            log(f"Speech API warning: {e}")
+            return ""
+
+
+def main():
+    _mutex = ensure_single_instance()
+    log("=== NEXORA SIRI BACKGROUND DAEMON ĐÃ KHỞI ĐỘNG ===")
+    preload_greeting()
+
+    listener = ContinuousMicListener()
+    listener.calibrate_noise()
+    play_chime(523, 784)
+    speak_female("Dạ, trợ lý Seri chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Seri hoặc Seri bất cứ lúc nào nhé!")
+
+    while True:
+        try:
+            heard = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.95)
+            if not heard:
+                continue
+            log(f"[Nghe được]: {heard}")
+
+            triggered, inline_cmd = extract_wake_word(heard)
+            if not triggered:
+                continue
+
+            if inline_cmd:
+                # One-breath command: "Hey Seri giá vàng hôm nay bao nhiêu?"
+                log(f"[Lệnh 1 hơi]: {inline_cmd}")
+                play_chime(659, 880)
+                reply = handle_command(inline_cmd)
+                if reply:
+                    log(f"[Seri trả lời]: {reply}")
+                    speak_female(reply)
+            else:
+                # Standalone "Hey Seri" / "Seri" -> ALWAYS reply "Dạ, chủ nhân có yêu cầu gì ạ?" then listen!
+                log(f"[Đánh thức]: {heard} -> {GREETING_TEXT}")
+                play_chime(523, 784)
+                speak_female(GREETING_TEXT, use_cached_greeting=True)
+
+                # Listen for master's request (up to 9s wait)
+                request_text = listener.listen_once(wait_timeout=9.0, max_phrase_sec=9.0, silence_stop_sec=1.25)
+                if not request_text:
+                    log("[Hết thời gian chờ yêu cầu]")
+                    continue
+                log(f"[Yêu cầu chủ nhân]: {request_text}")
+                play_chime(659, 659)
+                reply = handle_command(request_text)
+                if reply:
+                    log(f"[Seri trả lời]: {reply}")
+                    speak_female(reply)
+        except KeyboardInterrupt:
+            log("Đã dừng NEXORA Siri Background Daemon.")
+            break
+        except Exception as e:
+            log(f"Loop error: {e}")
+            time.sleep(1.5)
+
+
+if __name__ == "__main__":
+    main()
