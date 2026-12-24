@@ -1,7 +1,7 @@
 """
-NEXORA AI - Windows Always-On Background Siri Voice Daemon
+NEXORA AI - Windows Always-On Background Mipu Voice Daemon
 Chạy ngầm 24/7 trên Windows ngay cả khi ĐÃ TẮT TRÌNH DUYỆT WEB.
-Chỉ cần nói "Hey Seri" hoặc "Seri" -> trả lời ngay bằng giọng nữ đáng yêu:
+Chỉ cần nói "Hey Mipu" hoặc "Mipu" -> trả lời ngay bằng giọng nữ đáng yêu:
 "Dạ, chủ nhân có yêu cầu gì ạ?" và thực thi yêu cầu (Google Live + Gemini + Điều khiển Windows).
 """
 
@@ -49,9 +49,9 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
 CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
 CREATOR_QUERY_RE = re.compile(
-    r"(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot|ai\s+này)|"
-    r"(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|người\s+tạo\s+ra.*là\s+ai|cha\s+đẻ.*là\s+ai)|"
-    r"who\s+(?:created|made|built|invented|developed)\s+(?:you|seri|siri|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))",
+    r"(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot|ai\s+này)|"
+    r"(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|người\s+tạo\s+ra.*là\s+ai|cha\s+đẻ.*là\s+ai)|"
+    r"who\s+(?:created|made|built|invented|developed)\s+(?:you|mipu|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))",
     re.I,
 )
 GREETING_MP3 = CACHE_DIR / "greeting_da_chu_nhan.mp3"
@@ -60,14 +60,16 @@ SAMPLE_RATE = 16000
 BLOCK_DURATION = 0.1  # 100ms chunks
 BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 
+_MIPU_TOKEN = r"(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*pu)"
+
 WAKE_PATTERNS = [
-    re.compile(r"(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
-    re.compile(r"(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)", re.I),
-    re.compile(r"(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(rf"(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:{_MIPU_TOKEN}|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(rf"(?:^|[\s,.;!?])(?:{_MIPU_TOKEN}|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(rf"(?:^|[\s,.;!?]){_MIPU_TOKEN}(?:[\s,.:;!?]+|$)", re.I),
 ]
 
 STANDALONE_WAKE = re.compile(
-    r"^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$",
+    rf"^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:{_MIPU_TOKEN}|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$",
     re.I,
 )
 
@@ -95,7 +97,7 @@ def ensure_single_instance():
         mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\NEXORA_SIRI_DAEMON_MUTEX")
         ERROR_ALREADY_EXISTS = 183
         if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            log("NEXORA Siri Daemon đã đang chạy ngầm sẵn rồi.")
+            log("NEXORA Mipu Daemon đã đang chạy ngầm sẵn rồi.")
             sys.exit(0)
         return mutex
     except Exception:
@@ -367,7 +369,7 @@ def fetch_weather_text(city_raw: str) -> str:
 
 
 END_CHAT_PATTERNS = re.compile(
-    r"(?:tạm\s+biệt|bye|thôi\s+nhé|thôi\s+nha|kết\s+thúc|dừng\s+nói\s+chuyện|nghỉ\s+đi|im\s+lặng\s+đi|cảm\s+ơn\s+(?:em|seri|siri)\s+nhiều$)",
+    r"(?:tạm\s+biệt|bye|thôi\s+nhé|thôi\s+nha|kết\s+thúc|dừng\s+nói\s+chuyện|nghỉ\s+đi|im\s+lặng\s+đi|cảm\s+ơn\s+(?:em|mipu|mi\s*pu)\s+nhiều$)",
     re.I,
 )
 
@@ -394,7 +396,7 @@ MAX_HISTORY_MESSAGES = 12
 
 
 POLITE_PREFIX_RE = re.compile(
-    r"^(?:(?:bây\s+giờ|hiện\s+tại|hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi|seri\s+ơi|siri\s+ơi|làm\s+ơn|thử|bạn\s+hãy|vui\s+lòng)\s+)+",
+    r"^(?:(?:bây\s+giờ|hiện\s+tại|hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi|mipu\s+ơi|mi\s*pu\s+ơi|làm\s+ơn|thử|bạn\s+hãy|vui\s+lòng)\s+)+",
     re.I,
 )
 
@@ -443,8 +445,8 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
     p = norm_cmd.lower()
 
     # 1. Stop daemon command
-    if any(k in p for k in ("tắt trợ lý ngầm", "dừng chạy ngầm", "tắt hẳn siri")):
-        speak_female("Dạ em tạm tắt chế độ chạy ngầm đây ạ. Tạm biệt chủ nhân!")
+    if any(k in p for k in ("tắt trợ lý ngầm", "dừng chạy ngầm", "tắt hẳn mipu", "tắt hẳn mi pu")):
+        speak_female("Dạ em Mipu tạm tắt chế độ chạy ngầm đây ạ. Tạm biệt chủ nhân!")
         sys.exit(0)
 
     # 2. Current time & date
@@ -724,8 +726,8 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
         log(f"Web search warning: {e}")
 
     sys_prompt = (
-        "Bạn là Seri — trợ lý giọng nói nữ siêu đáng yêu, lễ phép của nền tảng NEXORA AI. "
-        "Hãy xưng 'em', gọi người dùng là 'chủ nhân'. "
+        "Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép của nền tảng NEXORA AI. "
+        "Hãy xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. "
         "Trả lời THẲNG VÀO CÂU HỎI, cực kỳ ngắn gọn (2 đến 4 câu súc tích), dễ nghe khi đọc thành tiếng, "
         "KHÔNG dùng tiêu đề dài dòng hay ký hiệu markdown. "
         "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
@@ -831,13 +833,13 @@ class ContinuousMicListener:
 
 def main():
     _mutex = ensure_single_instance()
-    log("=== NEXORA SIRI BACKGROUND DAEMON ĐÃ KHỞI ĐỘNG ===")
+    log("=== NEXORA MIPU BACKGROUND DAEMON ĐÃ KHỞI ĐỘNG ===")
     preload_greeting()
 
     listener = ContinuousMicListener()
     listener.calibrate_noise()
     play_chime(523, 784)
-    speak_female("Dạ, trợ lý Seri chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Seri hoặc Seri để trò chuyện liên tục bất cứ lúc nào nhé!")
+    speak_female("Dạ, trợ lý Mipu chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Mipu hoặc Mipu để trò chuyện liên tục bất cứ lúc nào nhé!")
 
     in_conversation = False
     conv_last_activity = 0.0
@@ -857,7 +859,7 @@ def main():
             if in_conversation:
                 remaining = 18.0 - (time.time() - conv_last_activity)
                 if remaining <= 0.5:
-                    log("[Kết thúc phiên hội thoại liên tục do im lặng 18s -> quay về chế độ chờ Hey Seri]")
+                    log("[Kết thúc phiên hội thoại liên tục do im lặng 18s -> quay về chế độ chờ Hey Mipu]")
                     in_conversation = False
                     continue
 
@@ -871,11 +873,11 @@ def main():
                 # Check if user wants to pause/end continuous conversation
                 if END_CHAT_PATTERNS.search(heard):
                     log("[Chủ nhân kết thúc cuộc trò chuyện -> về chế độ chờ]")
-                    speak_female("Dạ, em tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Seri ạ.")
+                    speak_female("Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ.")
                     in_conversation = False
                     continue
 
-                # If user says standalone "Hey Seri" again during conversation
+                # If user says standalone "Hey Mipu" again during conversation
                 if STANDALONE_WAKE.match(heard):
                     play_chime(523, 784)
                     speak_female(GREETING_TEXT, use_cached_greeting=True)
@@ -889,30 +891,30 @@ def main():
                 play_chime(659, 659)
                 reply = handle_command(query)
                 if reply:
-                    log(f"[Seri trả lời]: {reply}")
+                    log(f"[Mipu trả lời]: {reply}")
                     speak_female(reply)
-                    # If we just launched a YouTube video/song, return to standby so video audio doesn't trigger mic!
+                    # If we just launched a YouTube video/song/TikTok, return to standby so video audio doesn't trigger mic!
                     if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower():
-                        log("[Đã mở video/nhạc -> về chế độ chờ Hey Seri để không bị lẫn tiếng loa]")
+                        log("[Đã mở video/nhạc -> về chế độ chờ Hey Mipu để không bị lẫn tiếng loa]")
                         in_conversation = False
                         continue
                 conv_last_activity = time.time()
                 time.sleep(0.25)
                 continue
 
-            # STANDBY MODE: Wait silently for "Hey Seri" / "Seri" OR direct media/volume commands
+            # STANDBY MODE: Wait silently for "Hey Mipu" / "Mipu" OR direct media/volume commands
             heard = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.72)
             if not heard:
                 continue
             log(f"[Nghe được]: {heard}")
 
-            # Allow hands-free direct commands like "tắt video", "giảm âm lượng", "tăng âm lượng" without needing "Hey Seri"!
+            # Allow hands-free direct commands like "tắt video", "giảm âm lượng", "tăng âm lượng", "TikTok" without needing "Hey Mipu"!
             if DIRECT_MEDIA_CONTROL_RE.match(heard):
-                log(f"[Lệnh nhanh không cần Hey Seri]: {heard}")
+                log(f"[Lệnh nhanh không cần Hey Mipu]: {heard}")
                 play_chime(659, 880)
                 reply = handle_command(heard)
                 if reply:
-                    log(f"[Seri trả lời]: {reply}")
+                    log(f"[Mipu trả lời]: {reply}")
                     speak_female(reply)
                 time.sleep(0.25)
                 continue
@@ -929,7 +931,7 @@ def main():
                 play_chime(659, 880)
                 reply = handle_command(inline_cmd)
                 if reply:
-                    log(f"[Seri trả lời]: {reply}")
+                    log(f"[Mipu trả lời]: {reply}")
                     speak_female(reply)
                     if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower():
                         in_conversation = False
@@ -943,7 +945,7 @@ def main():
                 conv_last_activity = time.time()
                 time.sleep(0.25)
         except KeyboardInterrupt:
-            log("Đã dừng NEXORA Siri Background Daemon.")
+            log("Đã dừng NEXORA Mipu Background Daemon.")
             break
         except Exception as e:
             log(f"Loop error: {e}")

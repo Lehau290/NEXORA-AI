@@ -87,7 +87,7 @@ def shutdown_pc(delay_sec: int = 15) -> dict:
     secs = max(3, min(3600, int(delay_sec)))
     try:
         subprocess.run(
-            ["shutdown", "/s", "/t", str(secs), "/c", f"NEXORA Seri se tat may sau {secs} giay. Noi 'Huy tat may' de dung lai."],
+            ["shutdown", "/s", "/t", str(secs), "/c", f"NEXORA Mipu se tat may sau {secs} giay. Noi 'Huy tat may' de dung lai."],
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -103,7 +103,7 @@ def restart_pc(delay_sec: int = 15) -> dict:
     secs = max(3, min(3600, int(delay_sec)))
     try:
         subprocess.run(
-            ["shutdown", "/r", "/t", str(secs), "/c", f"NEXORA Seri se khoi dong lai sau {secs} giay."],
+            ["shutdown", "/r", "/t", str(secs), "/c", f"NEXORA Mipu se khoi dong lai sau {secs} giay."],
             check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

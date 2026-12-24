@@ -37,14 +37,14 @@ const VoiceAssistant = {
   cachedGreetingBlob: null,
   cachedGreetingStyle: null,
 
-  // Flexible wake-word patterns covering "Hey Siri", "Hey Seri", "Siri", "Seri", "Hey Nexora"
+  // Flexible wake-word patterns covering "Hey Mipu", "Mipu", "Mipu ơi", "Hey Nexora" + Vietnamese STT variants
   wakeRegexList: [
-    /(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|cd|xiri|xi\s*ri|nexora|net\s*sora|nec\s*sora|nét\s*xô\s*ra|néc\s*xô\s*ra|nê\s*xô\s*ra|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|nexora|trợ\s*lý|ai)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|hey\s*siri|hay\s*seri|hey\s*nexora)(?:[\s,.:;!?]+|$)/i
+    /(?:^|[\s,.;!?])(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*pu|nexora|net\s*sora|nec\s*sora|nét\s*xô\s*ra|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mepu|my[\s-]*pu|nexora|trợ\s*lý|ai)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i
   ],
 
-  standaloneWakeRegex: /^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|cd|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
+  standaloneWakeRegex: /^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*pu|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
 
   // Hands-free direct video & volume voice commands allowed in standby even without saying "Hey Seri"
   directMediaControlRegex: /^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|(?:mở|xem|lướt|vào|bật)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|tik\s*tok|tích\s+tốc|tít\s+tốc|tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|tắt\s+nhạc|dừng\s+nhạc|(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi))*\s*[.!?]*\s*$/i,
@@ -125,7 +125,7 @@ const VoiceAssistant = {
     } catch {}
   },
 
-  async respondToWakeCall(spokenText = "Hey Seri") {
+  async respondToWakeCall(spokenText = "Hey Mipu") {
     this.clearTimers();
     this.stopRecognition();
     this.stopMicVisualizer();
@@ -201,8 +201,8 @@ const VoiceAssistant = {
     showToast(`Đã đổi giọng sang: ${labelMap[this.voiceStyle] || this.voiceStyle}`, "success");
     this.speakResponse(
       this.voiceStyle === "cute_en"
-        ? "Hi! I am your cute Nexora voice assistant!"
-        : "Dạ, em chào bạn ạ! Giọng nữ đáng yêu đã sẵn sàng trò chuyện cùng bạn rồi nè!"
+        ? "Hi! I am Mipu, your cute Nexora voice assistant!"
+        : "Dạ, em Mipu chào chủ nhân ạ! Giọng nữ đáng yêu đã sẵn sàng trò chuyện cùng chủ nhân rồi nè!"
     );
   },
 
@@ -315,19 +315,19 @@ const VoiceAssistant = {
     if (this.wakeWordEnabled) {
       this.wakeWordEnabled = false;
       this.stopAll();
-      showToast("Đã tắt chế độ gọi rảnh tay 'Hey Siri / Hey Nexora'.", "info");
+      showToast("Đã tắt chế độ gọi rảnh tay 'Hey Mipu / Mipu'.", "info");
     } else {
       // Ensure user is logged in to talk with AI
       if (typeof API !== "undefined" && !API.getUser()) {
         openModal("auth-modal");
-        showToast("Vui lòng đăng nhập để trò chuyện bằng giọng nói với AI.", "warning");
+        showToast("Vui lòng đăng nhập để trò chuyện bằng giọng nói với Mipu.", "warning");
         return;
       }
 
       this.wakeWordEnabled = true;
       this.playWakeChime();
       this.enterStandbyMode();
-      showToast("🎙️ Đã bật chế độ 'Hey Siri / Hey Nexora'! Hãy thử nói: \"Hey Siri, hôm nay thế nào?\"", "success");
+      showToast("🎙️ Đã bật chế độ 'Hey Mipu / Mipu'! Hãy thử nói: \"Hey Mipu, hôm nay thế nào?\"", "success");
     }
     this.syncControlsUI();
   },
@@ -390,7 +390,7 @@ const VoiceAssistant = {
     this.syncControlsUI();
     showToast(
       this.liveWebSearch
-        ? "🌐 Đã bật tìm thông tin Google/Internet trực tiếp cho Siri!"
+        ? "🌐 Đã bật tìm thông tin Google/Internet trực tiếp cho Mipu!"
         : "🌐 Đã tắt tìm Internet trực tiếp (dùng kiến thức AI nội bộ).",
       "info"
     );
@@ -402,8 +402,8 @@ const VoiceAssistant = {
     this.syncControlsUI();
     showToast(
       this.continuousFollowUp
-        ? "♾️ Bật hội thoại liên tục: AI nói xong sẽ tự nghe tiếp."
-        : "🎙️ Chỉ nghe tiếp khi bạn gọi 'Hey Siri' hoặc chạm quả cầu.",
+        ? "♾️ Bật hội thoại liên tục: Mipu nói xong sẽ tự nghe tiếp."
+        : "🎙️ Chỉ nghe tiếp khi bạn gọi 'Hey Mipu' hoặc chạm quả cầu.",
       "info"
     );
   },
@@ -489,11 +489,11 @@ const VoiceAssistant = {
     }
 
     if (statusText) {
-      if (newState === "listening") statusText.textContent = "Tôi đang lắng nghe bạn...";
-      else if (newState === "thinking") statusText.textContent = "NEXORA AI đang suy nghĩ...";
-      else if (newState === "speaking") statusText.textContent = "NEXORA AI đang trả lời...";
-      else if (newState === "standby") statusText.textContent = 'Đang chờ lệnh "Hey Siri" hoặc "Hey Nexora"...';
-      else statusText.textContent = "Sẵn sàng trò chuyện";
+      if (newState === "listening") statusText.textContent = "Mipu đang lắng nghe chủ nhân...";
+      else if (newState === "thinking") statusText.textContent = "Mipu đang suy nghĩ...";
+      else if (newState === "speaking") statusText.textContent = "Mipu đang trả lời...";
+      else if (newState === "standby") statusText.textContent = 'Đang chờ lệnh "Hey Mipu" hoặc "Mipu"...';
+      else statusText.textContent = "Mipu sẵn sàng trò chuyện";
     }
 
     if (hintText) {
@@ -504,7 +504,7 @@ const VoiceAssistant = {
       }
       else if (newState === "thinking") hintText.textContent = "Đang kết nối Google Gemini...";
       else if (newState === "speaking") hintText.textContent = "Chạm quả cầu bất cứ lúc nào để ngắt lời & nói tiếp";
-      else hintText.textContent = 'Nói "Hey Seri" / "Seri" hoặc chạm quả cầu để trò chuyện';
+      else hintText.textContent = 'Nói "Hey Mipu" / "Mipu" hoặc chạm quả cầu để trò chuyện';
     }
 
     if (micBtn) {
@@ -536,7 +536,7 @@ const VoiceAssistant = {
       }
     }
     if (headerLabel) {
-      headerLabel.textContent = this.wakeWordEnabled ? "Hey Siri: BẬT" : "Hey Siri";
+      headerLabel.textContent = this.wakeWordEnabled ? "Hey Mipu: BẬT" : "Hey Mipu";
     }
     if (headerDot) {
       headerDot.className = this.wakeWordEnabled
@@ -555,7 +555,7 @@ const VoiceAssistant = {
     // Overlay buttons
     const btnWake = document.getElementById("siri-btn-wake-toggle");
     if (btnWake) {
-      btnWake.textContent = this.wakeWordEnabled ? '🎙️ "Hey Siri": BẬT' : '🎙️ "Hey Siri": TẮT';
+      btnWake.textContent = this.wakeWordEnabled ? '🎙️ "Hey Mipu": BẬT' : '🎙️ "Hey Mipu": TẮT';
       btnWake.classList.toggle("border-[#22D3EE]/60", this.wakeWordEnabled);
       btnWake.classList.toggle("text-cyan-300", this.wakeWordEnabled);
     }
@@ -649,7 +649,7 @@ const VoiceAssistant = {
     const waitMs = this.continuousFollowUp ? 20000 : 10000;
     this.noSpeechTimer = setTimeout(() => {
       if (this.state === "listening" && !this.activeCommandText.trim()) {
-        this.updateTranscriptUI("Chưa nghe thấy câu tiếp theo — chạm quả cầu hoặc gọi 'Hey Seri' lại nhé.", true);
+        this.updateTranscriptUI("Chưa nghe thấy câu tiếp theo — chạm quả cầu hoặc gọi 'Hey Mipu' lại nhé.", true);
         if (this.wakeWordEnabled) {
           setTimeout(() => {
             if (this.state === "listening" && !this.activeCommandText.trim()) {
@@ -878,7 +878,7 @@ const VoiceAssistant = {
       this.clearTimers();
       this.stopRecognition();
       this.stopMicVisualizer();
-      const byeMsg = "Dạ, em tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Seri ạ.";
+      const byeMsg = "Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ.";
       this.updateTranscriptUI(cleanPrompt, false);
       this.updateResponseUI(`🌸 ${byeMsg}`);
       if (this.autoSpeak) {

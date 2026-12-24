@@ -10,9 +10,9 @@ echo WshShell.Run """%APP_DIR%.venv\Scripts\pythonw.exe"" ""%APP_DIR%siri_deskto
 ) > "%VBS_FILE%"
 
 echo ==============================================================
-echo [OK] DA BAT TU DONG KHOI DONG SERI CUNG WINDOWS!
+echo [OK] DA BAT TU DONG KHOI DONG MIPU CUNG WINDOWS!
 echo Tu gio moi khi ban bat may tinh len (ke ca chua mo trinh duyet),
-echo Seri se tu dong chay ngam va nghe lenh "Hey Seri" / "Seri".
+echo Mipu se tu dong chay ngam va nghe lenh "Hey Mipu" / "Mipu".
 echo ==============================================================
 echo File khoi dong: %VBS_FILE%
 echo.

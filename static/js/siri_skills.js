@@ -181,7 +181,7 @@ const SiriSkills = {
     }
     if (!localStorage.getItem(this.STORAGE_KEYS.NOTIFS)) {
       this._save(this.STORAGE_KEYS.NOTIFS, [
-        { id: 1, title: "NEXORA Siri Ready", body: "Chào mừng bạn! Hãy thử nói 'Hey Siri, thời tiết hôm nay thế nào?'", time: "Hôm nay", read: false }
+        { id: 1, title: "NEXORA Mipu Ready", body: "Chào mừng chủ nhân! Hãy thử nói 'Hey Mipu, thời tiết hôm nay thế nào?'", time: "Hôm nay", read: false }
       ]);
     }
   },
@@ -340,8 +340,8 @@ const SiriSkills = {
     const text = raw.replace(/^(?:(?:bây\s+giờ|hiện\s+tại|hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi|làm\s+ơn|bạn\s+hãy|vui\s+lòng)\s+)+/i, "").trim() || raw;
     const p = text.toLowerCase();
 
-    // === 0. STANDALONE WAKE CALL ("Hey Siri", "Hey Seri", "Siri", "Seri") ===
-    if (/^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i.test(text)) {
+    // === 0. STANDALONE WAKE CALL ("Hey Mipu", "Mipu", "Mipu ơi") ===
+    if (/^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*pu|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i.test(text)) {
       return {
         handled: true,
         replyText: "Dạ, chủ nhân có yêu cầu gì ạ?"
@@ -349,7 +349,7 @@ const SiriSkills = {
     }
 
     // === 0.5 PERMANENT CREATOR IDENTITY ===
-    if (/(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot|ai\s+này)|(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|người\s+tạo\s+ra.*là\s+ai|cha\s+đẻ.*là\s+ai)|who\s+(?:created|made|built|invented|developed)\s+(?:you|seri|siri|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))/i.test(p)) {
+    if (/(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot|ai\s+này)|(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|người\s+tạo\s+ra.*là\s+ai|cha\s+đẻ.*là\s+ai)|who\s+(?:created|made|built|invented|developed)\s+(?:you|mipu|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))/i.test(p)) {
       return {
         handled: true,
         replyText: "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
@@ -584,9 +584,9 @@ const SiriSkills = {
     const isInlineMediaCmd = /(video|karaoke|bài\s+hát|mở\s+bài|phát\s+bài|nghe\s+bài|bật\s+bài|phát\s+nhạc|mở\s+nhạc|nghe\s+nhạc|bật\s+nhạc|phát\s+trực\s+tiếp|radio|đài|podcast)/i.test(p);
     if (!isInlineMediaCmd && /^(mở|vào|khởi chạy|open)\s+/i.test(p)) {
       // Internal navigation
-      if (/(siri|trung tâm điều khiển|nhà thông minh|smart home|báo thức|lời nhắc|phím tắt)/i.test(p)) {
+      if (/(mipu|mi\s*pu|trung tâm điều khiển|nhà thông minh|smart home|báo thức|lời nhắc|phím tắt)/i.test(p)) {
         window.location.hash = "#/siri";
-        return { handled: true, replyText: "🎛️ Đã mở **Trung Tâm Điều Khiển Siri & Nhà Thông Minh** cho bạn!" };
+        return { handled: true, replyText: "🎛️ Đã mở **Trung Tâm Điều Khiển Mipu & Nhà Thông Minh** cho bạn!" };
       }
       if (/(dashboard|trang chủ|bảng điều khiển)/i.test(p)) {
         window.location.hash = "#/dashboard";
@@ -664,7 +664,7 @@ const SiriSkills = {
 
     // 2.3 Phone call: "Gọi điện cho Mẹ" / "Gọi 0901234567"
     const callMatch = text.match(/^(?:gọi\s+điện|gọi\s+thoại|gọi|call)\s+(?:cho\s+|tới\s+|đến\s+)?(.+)/i);
-    if (callMatch && !p.includes("siri") && !p.includes("nexora")) {
+    if (callMatch && !p.includes("mipu") && !p.includes("nexora")) {
       const target = callMatch[1].trim();
       const resolved = this.resolveContact(target);
       const phone = resolved ? resolved.phone : target.replace(/[^0-9+]/g, "");
@@ -771,7 +771,7 @@ const SiriSkills = {
           const hhStr = String(hh).padStart(2, "0");
           const mmStr = String(mm).padStart(2, "0");
           const labelM = text.match(/(?:để|nhắc|với\s+nội\s+dung)\s+(.+)$/i);
-          const label = labelM ? labelM[1].trim() : "Báo thức Siri";
+          const label = labelM ? labelM[1].trim() : "Báo thức Mipu";
           this.addAlarm(`${hhStr}:${mmStr}`, label);
           this.recordUsage("Đặt báo thức", `Đặt báo thức ${hhStr}:${mmStr}`);
           return {
@@ -1106,7 +1106,7 @@ const SiriSkills = {
           infoEl.textContent = `PC: ${r.hostname} • LAN: http://${r.lan_ip}:5000 • MAC: ${r.mac_address}`;
         }
       } else if (infoEl) {
-        infoEl.textContent = "Mở http://localhost:5000 hoặc dùng Seri chạy ngầm trên Windows để điều khiển Sleep / Tắt / Bật máy.";
+        infoEl.textContent = "Mở http://localhost:5000 hoặc dùng Mipu chạy ngầm trên Windows để điều khiển Sleep / Tắt / Bật máy.";
       }
     } catch {}
   },
@@ -1864,7 +1864,7 @@ const SiriSkills = {
               </div>
             </div>
           `).join("")
-        : `<p class="text-xs text-slate-500">Chưa có báo thức. Thử nói: "Hey Siri, đặt báo thức 6 giờ 30".</p>`;
+        : `<p class="text-xs text-slate-500">Chưa có báo thức. Thử nói: "Hey Mipu, đặt báo thức 6 giờ 30".</p>`;
     }
 
     // 3. Reminders & Calendar Events

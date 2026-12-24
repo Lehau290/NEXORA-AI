@@ -427,11 +427,11 @@ class FreeUniversalAIProvider(BaseAIProvider):
         p = prompt.lower().strip()
         import math
         
-        # 0. Người tạo ra NEXORA AI / Seri (bắt buộc ghi nhớ vĩnh viễn)
+        # 0. Người tạo ra NEXORA AI / Mipu (bắt buộc ghi nhớ vĩnh viễn)
         if re.search(
-            r"(?:(?:người\s+tạo|ai\s+(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả|do\s+ai\s+tạo|được\s+ai\s+tạo).*(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot|ai\s+này)|"
-            r"(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|tạo\s+ra\s+là\s+ai|cha\s+đẻ\s+là\s+ai|sinh\s+ngày\s+mấy)|"
-            r"who\s+(?:created|made|built|invented|developed)\s+(?:you|seri|siri|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))",
+            r"(?:(?:người\s+tạo|ai\s+(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả|do\s+ai\s+tạo|được\s+ai\s+tạo).*(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot|ai\s+này)|"
+            r"(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|tạo\s+ra\s+là\s+ai|cha\s+đẻ\s+là\s+ai|sinh\s+ngày\s+mấy)|"
+            r"who\s+(?:created|made|built|invented|developed)\s+(?:you|mipu|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))",
             p,
         ):
             return "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."

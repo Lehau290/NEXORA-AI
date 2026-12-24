@@ -154,9 +154,9 @@
             <i data-lucide="mic" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
             <span>Nói Với AI</span>
           </button>
-          <button type="button" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-400/40 text-slate-300 hover:text-emerald-300 text-[11px] font-semibold transition-all flex items-center gap-1" title='Bật chế độ tự nghe "Hey Siri" / "Hey Nexora"'>
+          <button type="button" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-400/40 text-slate-300 hover:text-emerald-300 text-[11px] font-semibold transition-all flex items-center gap-1" title='Bật chế độ tự nghe "Hey Mipu" / "Mipu"'>
             <i data-lucide="audio-waveform" class="w-3.5 h-3.5"></i>
-            <span>Siri</span>
+            <span>Mipu</span>
           </button>
         </div>
 
@@ -172,7 +172,7 @@
           </a>
           <a href="#/siri" class="nav-item flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
             <i data-lucide="audio-waveform" class="w-4 h-4 text-pink-400"></i>
-            <span>Siri & Nhà Thông Minh</span>
+            <span>Mipu & Nhà Thông Minh</span>
           </a>
           <a href="#/agents" class="nav-item flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
             <i data-lucide="users" class="w-4 h-4 text-emerald-400"></i>
@@ -605,11 +605,11 @@
 
           <!-- Chat Header Actions -->
           <div class="flex items-center gap-2">
-            <!-- Hey Siri / Hands-Free Voice Wake-Word Toggle -->
-            <button type="button" id="btn-hey-siri-toggle" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-2.5 py-1.5 rounded-xl bg-slate-900/60 hover:bg-[#7C5CFC]/20 border border-white/10 text-slate-300 hover:text-cyan-200 transition-all flex items-center gap-1.5 text-xs font-semibold" title='Bật chế độ gọi rảnh tay: nói "Hey Siri" hoặc "Hey Nexora" để AI tự trả lời bằng giọng nói'>
+            <!-- Hey Mipu / Hands-Free Voice Wake-Word Toggle -->
+            <button type="button" id="btn-hey-siri-toggle" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-2.5 py-1.5 rounded-xl bg-slate-900/60 hover:bg-[#7C5CFC]/20 border border-white/10 text-slate-300 hover:text-cyan-200 transition-all flex items-center gap-1.5 text-xs font-semibold" title='Bật chế độ gọi rảnh tay: nói "Hey Mipu" hoặc "Mipu" để AI tự trả lời bằng giọng nói'>
               <span id="btn-hey-siri-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
               <i data-lucide="audio-waveform" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
-              <span id="btn-hey-siri-label" class="hidden sm:inline">Hey Siri</span>
+              <span id="btn-hey-siri-label" class="hidden sm:inline">Hey Mipu</span>
             </button>
             <!-- AI Adaptive Memory / Self-Learning (ChatGPT & Gemini Memory) -->
             <button onclick="Chat.openMemoryModal()" class="p-2 rounded-xl bg-slate-900/60 hover:bg-[#7C5CFC]/20 text-slate-400 hover:text-[#22D3EE] transition-colors relative" title="Bộ nhớ tự học của AI (AI Memory & Self-Learning)">
@@ -1408,19 +1408,19 @@
           <div>
             <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-[#7C5CFC]/20 to-pink-500/20 text-cyan-200 border border-[#22D3EE]/30 mb-2">
               <i data-lucide="audio-waveform" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
-              <span>NEXORA SIRI OS • VOICE, SMART HOME & SHORTCUTS</span>
+              <span>NEXORA MIPU OS • VOICE, SMART HOME & SHORTCUTS</span>
             </div>
-            <h1 class="text-2xl sm:text-3xl font-extrabold gradient-text">Trung Tâm Điều Khiển Siri & Nhà Thông Minh</h1>
-            <p class="text-xs sm:text-sm text-slate-400 mt-1">Điều khiển thiết bị, gọi điện/nhắn tin, báo thức, thời tiết trực tiếp, nhà thông minh RGB/Matter, âm nhạc và phím tắt tự động bằng giọng nói.</p>
+            <h1 class="text-2xl sm:text-3xl font-extrabold gradient-text">Trung Tâm Điều Khiển Mipu & Nhà Thông Minh</h1>
+            <p class="text-xs sm:text-sm text-slate-400 mt-1">Điều khiển thiết bị, gọi điện/nhắn tin, báo thức, thời tiết trực tiếp, nhà thông minh RGB/Matter, âm nhạc và phím tắt tự động bằng giọng nói cùng Mipu.</p>
           </div>
           <div class="flex flex-wrap gap-2">
             <button type="button" onclick="VoiceAssistant.activateDirectListening()" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold shadow-lg flex items-center gap-2">
               <i data-lucide="mic" class="w-4 h-4"></i>
-              <span>Nói Với Siri Ngay</span>
+              <span>Nói Với Mipu Ngay</span>
             </button>
             <button type="button" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-4 py-2.5 rounded-xl bg-slate-900 border border-[#22D3EE]/40 text-cyan-200 hover:bg-slate-800 text-xs font-bold flex items-center gap-2">
               <i data-lucide="audio-waveform" class="w-4 h-4"></i>
-              <span>Bật/Tắt "Hey Siri"</span>
+              <span>Bật/Tắt "Hey Mipu"</span>
             </button>
           </div>
         </div>
@@ -1541,7 +1541,7 @@
                 <span>📡</span>
                 <span>Hệ Thống Phát Âm Thanh & Radio Trực Tuyến (Live Streaming)</span>
               </h3>
-              <p class="text-[11px] text-slate-400 mt-0.5">Phát Radio Việt Nam, nhạc Lofi/Piano/Jazz/K-Pop 24/7, tìm bài hát YouTube hoặc dán link MP3/Stream trực tiếp — tự động nhỏ tiếng khi Seri nói chuyện.</p>
+              <p class="text-[11px] text-slate-400 mt-0.5">Phát Radio Việt Nam, nhạc Lofi/Piano/Jazz/K-Pop 24/7, tìm bài hát YouTube hoặc dán link MP3/Stream trực tiếp — tự động nhỏ tiếng khi Mipu nói chuyện.</p>
             </div>
             <div class="flex gap-2 w-full sm:w-auto">
               <input id="online-audio-search-input" type="text" onkeydown="if(event.key==='Enter') OnlineAudio.searchStationsOrSongs()" placeholder="Tìm bài hát, kênh radio hoặc dán link https://...mp3" class="flex-1 sm:w-72 px-3.5 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-white focus:outline-none focus:border-[#22D3EE]">
@@ -1652,7 +1652,7 @@
           <div class="p-6 rounded-3xl bg-[#151923] border border-white/10 space-y-4">
             <h3 class="text-sm font-bold text-white flex items-center gap-2">
               <span>🧠</span>
-              <span>Tính Năng Nâng Cao Của Siri</span>
+              <span>Tính Năng Nâng Cao Của Mipu</span>
             </h3>
             <div class="space-y-3 text-xs text-slate-200">
               <label class="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-white/5 cursor-pointer">
@@ -1671,7 +1671,7 @@
               </label>
               <label class="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-900/70 border border-white/5 cursor-pointer">
                 <div>
-                  <div class="font-bold">Siri Suggestions</div>
+                  <div class="font-bold">Mipu Suggestions</div>
                   <div class="text-[11px] text-slate-400">Gợi ý lệnh thông minh theo khung giờ & thói quen sử dụng</div>
                 </div>
                 <input id="siri-set-suggestions" type="checkbox" checked onchange="SiriSkills.updateSetting('siriSuggestions', this.checked)" class="mt-1 accent-[#22D3EE]">
@@ -1871,14 +1871,14 @@
   <!-- ============================================================
        IPHONE SIRI-STYLE FLOATING VOICE ASSISTANT OVERLAY & STANDBY PILL
        ============================================================ -->
-  <!-- Floating Standby Pill (visible when "Hey Siri" wake-word listening is ON) -->
+  <!-- Floating Standby Pill (visible when "Hey Mipu" wake-word listening is ON) -->
   <div id="siri-standby-pill" class="hidden fixed bottom-5 left-5 z-50 items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#0E121D]/92 backdrop-blur-xl border border-[#22D3EE]/40 shadow-[0_0_25px_rgba(34,211,238,0.25)] text-xs text-cyan-200">
-    <button type="button" onclick="VoiceAssistant.activateDirectListening()" class="flex items-center gap-2 hover:text-white transition-colors" title="Chạm để nói ngay hoặc gọi 'Hey Siri'">
+    <button type="button" onclick="VoiceAssistant.activateDirectListening()" class="flex items-center gap-2 hover:text-white transition-colors" title="Chạm để nói ngay hoặc gọi 'Hey Mipu'">
       <span class="relative flex h-2.5 w-2.5">
         <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
         <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-400"></span>
       </span>
-      <span class="font-semibold">Đang nghe "Hey Siri" / "Hey Nexora"...</span>
+      <span class="font-semibold">Đang nghe "Hey Mipu" / "Mipu"...</span>
     </button>
     <button type="button" onclick="VoiceAssistant.toggleWakeWordMode()" class="ml-1 px-2 py-0.5 rounded-full bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 text-[10px] font-bold transition-colors">
       Tắt
@@ -1896,7 +1896,7 @@
       <!-- Top Badge -->
       <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gradient-to-r from-[#7C5CFC]/20 to-[#22D3EE]/20 border border-[#22D3EE]/30 text-[11px] font-mono text-cyan-200 tracking-wider uppercase">
         <i data-lucide="sparkles" class="w-3.5 h-3.5 text-[#22D3EE]"></i>
-        <span>NEXORA VOICE • HEY SIRI MODE</span>
+        <span>NEXORA VOICE • HEY MIPU MODE</span>
       </div>
 
       <!-- Animated Siri Aurora Glowing Orb -->
@@ -1928,7 +1928,7 @@
       <!-- Live AI Response Preview -->
       <div id="siri-live-response-box" class="hidden w-full text-left px-4 py-3.5 rounded-2xl bg-[#161B2B]/90 border border-[#7C5CFC]/30 max-h-56 overflow-y-auto">
         <div class="text-[10px] font-bold uppercase tracking-wider text-[#22D3EE] mb-1.5 flex items-center gap-1.5">
-          <span>✨ Phản hồi từ NEXORA Siri</span>
+          <span>✨ Phản hồi từ NEXORA Mipu</span>
         </div>
         <div id="siri-live-sources"></div>
         <div id="siri-live-response" class="markdown-body text-xs sm:text-sm text-slate-200 leading-relaxed"></div>
@@ -1940,7 +1940,7 @@
       <!-- Controls Row -->
       <div class="w-full pt-3 border-t border-white/5 flex flex-wrap items-center justify-center gap-2 text-[11px]">
         <button type="button" id="siri-btn-wake-toggle" onclick="VoiceAssistant.toggleWakeWordMode()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-white/10 text-slate-300 font-semibold transition-all">
-          🎙️ "Hey Siri": TẮT
+          🎙️ "Hey Mipu": TẮT
         </button>
         <button type="button" id="siri-btn-autospeak" onclick="VoiceAssistant.toggleAutoSpeak()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-emerald-400/50 text-emerald-300 font-semibold transition-all">
           🔊 Tự đọc: BẬT
@@ -1979,7 +1979,7 @@
   <div id="siri-camera-modal" class="fixed inset-0 z-[120] hidden items-center justify-center p-4 bg-black/80 backdrop-blur-md">
     <div class="relative w-full max-w-lg rounded-3xl bg-[#151923] border border-white/10 p-5 space-y-4 shadow-2xl">
       <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold text-white flex items-center gap-2">📸 Camera Giọng Nói Siri</h3>
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">📸 Camera Giọng Nói Mipu</h3>
         <button type="button" onclick="SiriSkills.closeCameraModal()" class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white">✕</button>
       </div>
       <div class="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">

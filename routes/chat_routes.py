@@ -339,8 +339,8 @@ def stream_chat():
     )
     if voice_mode:
         system_prompt += (
-            "\n\n[CHẾ ĐỘ TRỢ LÝ GIỌNG NÓI SIRI]: Hãy trả lời THẲNG VÀO CÂU HỎI, ngắn gọn, tự nhiên, "
-            "thân thiện và dễ thương bằng tiếng Việt (xưng 'em', gọi người dùng là 'bạn'). "
+            "\n\n[CHẾ ĐỘ TRỢ LÝ GIỌNG NÓI MIPU]: Bạn tên là Mipu. Hãy trả lời THẲNG VÀO CÂU HỎI, ngắn gọn, tự nhiên, "
+            "thân thiện và dễ thương bằng tiếng Việt (xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'). "
             "TUYỆT ĐỐI KHÔNG viết tiêu đề rườm rà như 'Phân tích chi tiết', 'Tổng quan vấn đề', "
             "KHÔNG mở bài dài dòng, đi thẳng vào đáp án chính xác luôn."
         )
