@@ -598,6 +598,19 @@ def init_db():
             1, 1, 1
         ))
 
+    # Seed permanent creator memory for all default users so AI always remembers across conversations
+    creator_fact = "Khi có ai hỏi người tạo ra bạn là ai, hãy luôn trả lời: Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
+    for uid in (1, 2, 3, 4, 5, 6):
+        exists_mem = cursor.execute(
+            "SELECT 1 FROM ai_memories WHERE user_id = ? AND topic = 'Người tạo ra AI' LIMIT 1",
+            (uid,)
+        ).fetchone()
+        if not exists_mem:
+            cursor.execute(
+                "INSERT INTO ai_memories (user_id, topic, content) VALUES (?, 'Người tạo ra AI', ?)",
+                (uid, creator_fact)
+            )
+
     conn.commit()
     conn.close()
     print("Database initialized and seeded successfully.")

@@ -330,6 +330,13 @@ def stream_chat():
         )
 
     system_prompt = conv["system_instructions"]
+    system_prompt += (
+        "\n\n[THÔNG TIN CỐT LÕI BẮT BUỘC GHI NHỚ VỀ NGƯỜI TẠO RA BẠN]: "
+        "Bất cứ khi nào có ai hỏi người tạo ra bạn là ai, ai đã tạo ra bạn, ai lập trình ra bạn, "
+        "cha đẻ hoặc tác giả của bạn là ai (bằng bất kỳ ngôn ngữ hay cách diễn đạt nào), "
+        "bạn PHẢI luôn trả lời chính xác: "
+        "\"Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006.\""
+    )
     if voice_mode:
         system_prompt += (
             "\n\n[CHẾ ĐỘ TRỢ LÝ GIỌNG NÓI SIRI]: Hãy trả lời THẲNG VÀO CÂU HỎI, ngắn gọn, tự nhiên, "

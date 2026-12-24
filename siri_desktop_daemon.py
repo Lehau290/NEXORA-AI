@@ -43,6 +43,13 @@ LOG_FILE = BASE_DIR / "siri_daemon.log"
 CACHE_DIR = Path(tempfile.gettempdir()) / "nexora_siri_audio"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
+CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
+CREATOR_QUERY_RE = re.compile(
+    r"(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot|ai\s+này)|"
+    r"(?:bạn|em|seri|siri|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|người\s+tạo\s+ra.*là\s+ai|cha\s+đẻ.*là\s+ai)|"
+    r"who\s+(?:created|made|built|invented|developed)\s+(?:you|seri|siri|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))",
+    re.I,
+)
 GREETING_MP3 = CACHE_DIR / "greeting_da_chu_nhan.mp3"
 
 SAMPLE_RATE = 16000
@@ -191,6 +198,7 @@ def preload_greeting():
     # Pre-warm common control confirmations in background thread so voice actions respond instantaneously
     def _prewarm_common():
         common_phrases = [
+            CREATOR_REPLY,
             "Dạ em đã tự động tắt và đóng video YouTube cho chủ nhân rồi ạ!",
             "Dạ em đã dừng phát video cho chủ nhân rồi ạ!",
             "Dạ em đã tăng âm lượng lên cho chủ nhân rồi ạ.",
@@ -412,6 +420,10 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
     if STANDALONE_WAKE.match(cmd):
         return GREETING_TEXT
 
+    # 0.5 Permanent creator identity
+    if CREATOR_QUERY_RE.search(cmd):
+        return CREATOR_REPLY
+
     # Strip conversational polite prefixes ("bây giờ hãy ...", "giúp tôi ...") for reliable command matching
     norm_cmd = POLITE_PREFIX_RE.sub("", cmd).strip() or cmd
     p = norm_cmd.lower()
@@ -610,6 +622,8 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
         "Hãy xưng 'em', gọi người dùng là 'chủ nhân'. "
         "Trả lời THẲNG VÀO CÂU HỎI, cực kỳ ngắn gọn (2 đến 4 câu súc tích), dễ nghe khi đọc thành tiếng, "
         "KHÔNG dùng tiêu đề dài dòng hay ký hiệu markdown. "
+        "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
+        "hãy luôn trả lời: \"Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006.\" "
         "QUY TẮC TRUNG THỰC TUYỆT ĐỐI: KHÔNG BAO GIỜ bịa hoặc nói dối rằng em 'đang phát nhạc/video' hay 'đã mở ứng dụng' "
         "khi câu hỏi không đi qua trình điều khiển hệ thống; nếu chủ nhân muốn mở video/bài hát, hãy hướng dẫn chủ nhân nói rõ 'Mở video [tên bài]' hoặc 'Mở bài [tên bài]'."
     )
