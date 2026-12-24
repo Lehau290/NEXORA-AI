@@ -11,6 +11,7 @@ const Chat = {
   abortController: null,
   lastUserPrompt: "",
   attachedImage: null,
+  webSearchMode: "auto", // 'auto' | 'always' | 'off'
   speechRecognition: null,
   isListening: false,
   currentUtterance: null,
@@ -322,15 +323,46 @@ const Chat = {
     if (!citations || !citations.length) return "";
     let html = `<div class="flex flex-wrap gap-1.5 mb-2">`;
     citations.forEach(c => {
-      html += `
-        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#7C5CFC]/15 text-[#22D3EE] border border-[#7C5CFC]/30">
-          <i data-lucide="book-open" class="w-3 h-3"></i>
-          ${escapeHtml(c.document_name)}
-        </span>
-      `;
+      if (c.url) {
+        const label = c.document_name || "Google / Web";
+        const titleTip = c.title || label;
+        html += `
+          <a href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(titleTip)}" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 transition-colors">
+            <i data-lucide="globe" class="w-3 h-3 text-[#22D3EE]"></i>
+            <span>${escapeHtml(label)}</span>
+          </a>
+        `;
+      } else {
+        html += `
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#7C5CFC]/15 text-[#22D3EE] border border-[#7C5CFC]/30">
+            <i data-lucide="book-open" class="w-3 h-3"></i>
+            ${escapeHtml(c.document_name)}
+          </span>
+        `;
+      }
     });
     html += `</div>`;
     return html;
+  },
+
+  toggleWebSearchMode() {
+    this.webSearchMode = this.webSearchMode === "always" ? "auto" : "always";
+    const btn = document.getElementById("btn-web-search-toggle");
+    if (btn) {
+      const isAlways = this.webSearchMode === "always";
+      btn.classList.toggle("bg-cyan-500/20", isAlways);
+      btn.classList.toggle("text-cyan-300", isAlways);
+      btn.classList.toggle("border-cyan-400/50", isAlways);
+      btn.classList.toggle("text-slate-400", !isAlways);
+      const lbl = btn.querySelector("span");
+      if (lbl) lbl.textContent = isAlways ? "Google: BẬT" : "Google";
+    }
+    showToast(
+      this.webSearchMode === "always"
+        ? "🌐 Đã bật tìm kiếm Google/Web cho MỌI câu hỏi!"
+        : "🌐 Chế độ tìm kiếm Google tự động thông minh (khi hỏi tin mới, giá cả, sự kiện).",
+      "info"
+    );
   },
 
   async sendMessage(options = {}) {
@@ -363,6 +395,7 @@ const Chat = {
 
     // 1.5 Type-to-Siri: check instant Siri device/utility/weather/smart-home commands when no image attached
     let effectivePrompt = prompt;
+    let forceWebSearch = !!options.forceWebSearch;
     if (!attachedImg && !options.skipSiriSkills && typeof SiriSkills !== "undefined") {
       try {
         const siriRes = await SiriSkills.tryHandleCommand(prompt);
@@ -378,6 +411,9 @@ const Chat = {
         }
         if (siriRes && siriRes.forwardToAI) {
           effectivePrompt = siriRes.forwardToAI;
+        }
+        if (siriRes && siriRes.forceWebSearch) {
+          forceWebSearch = true;
         }
       } catch (e) {
         console.warn("Type-to-Siri check warning:", e);
@@ -432,10 +468,12 @@ const Chat = {
 
     try {
       const token = API.getToken();
+      const webSearchFlag = forceWebSearch ? true : (this.webSearchMode === "always" ? true : (this.webSearchMode === "off" ? false : "auto"));
       const payloadBody = {
         conversation_id: this.currentConversationId,
         agent_id: this.currentAgent?.id,
-        message: effectivePrompt
+        message: effectivePrompt,
+        web_search: webSearchFlag
       };
       if (attachedImg) {
         payloadBody.image = attachedImg;
@@ -496,6 +534,9 @@ const Chat = {
                 citationsSlot.innerHTML = this.buildCitationsBadge(citations);
                 lucide.createIcons();
               }
+              if (typeof options.onCitations === "function") {
+                options.onCitations(citations);
+              }
             }
           } else if (eventType === "chunk") {
             this.clearThinking(liveBubble);
@@ -536,11 +577,11 @@ const Chat = {
     return accumulatedText;
   },
 
-  async sendVoicePrompt(prompt, { onChunk, skipSiriSkills = false } = {}) {
+  async sendVoicePrompt(prompt, { onChunk, onCitations, skipSiriSkills = false, forceWebSearch = false } = {}) {
     if (!this.currentAgent) {
       await this.startNewWithDefaultAgent();
     }
-    return this.sendMessage({ overridePrompt: prompt, onChunk, skipSiriSkills });
+    return this.sendMessage({ overridePrompt: prompt, onChunk, onCitations, skipSiriSkills, forceWebSearch });
   },
 
   clearThinking(liveBubble) {

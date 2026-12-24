@@ -5,6 +5,7 @@ from database import get_db
 from auth import token_required
 from ai_service import get_ai_provider, FreeUniversalAIProvider, AIProviderException
 from rag_service import RAGService
+from web_search_service import WebSearchService
 
 chat_bp = Blueprint("chat_bp", __name__)
 
@@ -233,6 +234,7 @@ def stream_chat():
     user_prompt = data.get("message", "").strip()
     agent_id = data.get("agent_id")
     image_data = data.get("image")
+    web_search_opt = data.get("web_search", "auto")  # True | False | "auto"
     user_id = g.current_user["id"]
 
     if not user_prompt:
@@ -300,6 +302,18 @@ def stream_chat():
     # 3. Retrieve RAG context from uploaded knowledge docs
     rag_context, citations = RAGService.build_rag_context(user_prompt, user_id, conv["agent_id"])
 
+    # 3.05 Retrieve Live Google / Web Search context when enabled & relevant
+    web_context = ""
+    web_citations = []
+    if web_search_opt is not False:
+        force_web = web_search_opt is True or str(web_search_opt).lower() in ("true", "always", "force", "1")
+        try:
+            web_context, web_citations = WebSearchService.build_web_context(user_prompt, force=force_web)
+            if web_citations:
+                citations = list(citations) + web_citations
+        except Exception as e:
+            print(f"Web search context warning: {e}")
+
     # 3.1 Retrieve Continuous AI Memories for personalization
     memory_rows = cursor.execute("""
         SELECT topic, content FROM ai_memories
@@ -317,6 +331,8 @@ def stream_chat():
     system_prompt = conv["system_instructions"]
     if memory_context:
         system_prompt = f"{system_prompt}\n\n{memory_context}"
+    if web_context:
+        system_prompt = f"{system_prompt}\n\n{web_context}"
     if rag_context:
         system_prompt = f"{system_prompt}\n\n{rag_context}"
 

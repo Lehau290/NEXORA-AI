@@ -74,6 +74,21 @@ const SiriSkills = {
     this.volume = this.getSettings().volume ?? 0.9;
     this.startClockLoop();
     this.renderSuggestionsOnOverlay();
+    this.loadLiveCurrencyRates();
+  },
+
+  liveCurrencyToVnd: null,
+
+  async loadLiveCurrencyRates() {
+    try {
+      const res = await fetch("/api/siri/currency");
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.rates_to_vnd) {
+          this.liveCurrencyToVnd = data.rates_to_vnd;
+        }
+      }
+    } catch {}
   },
 
   _load(key, fallback) {
@@ -704,17 +719,15 @@ const SiriSkills = {
       }
     }
 
-    // 4.4 Explicit Internet Search: "Tìm kiếm trên Google ...", "Tra Google ..."
-    const googleMatch = text.match(/(?:tìm\s+kiếm\s+(?:trên\s+)?(?:google|mạng|internet)|tra\s+google|search\s+google)\s+(?:về\s+)?(.+)/i);
+    // 4.4 Explicit Google / Internet Search: fetch REAL data from Google/Web & answer via AI!
+    const googleMatch = text.match(/(?:tìm\s+kiếm\s+(?:trên\s+)?(?:google|gg|mạng|internet)|tra\s+(?:google|gg)|search\s+(?:google\s+)?|hỏi\s+(?:google|gg)|lên\s+(?:google|gg)\s+tìm)\s+(?:về\s+|cho\s+tôi\s+|giúp\s+tôi\s+)?(.+)/i);
     if (googleMatch) {
       const q = googleMatch[1].trim();
-      const url = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
-      window.open(url, "_blank", "noopener");
-      this.recordUsage("Tìm Google", `Tra Google ${q.slice(0, 20)}`);
+      this.recordUsage("Tra Google Live", `Tra Google ${q.slice(0, 22)}`);
       return {
-        handled: true,
-        replyText: `🌐 Đã mở kết quả tìm kiếm Google cho từ khóa **"${q}"**!`,
-        cardHtml: this._actionLinkCard("🌐 Google Search", q, url, "Xem kết quả trên Google")
+        handled: false,
+        forwardToAI: q,
+        forceWebSearch: true
       };
     }
 
@@ -1124,12 +1137,23 @@ const SiriSkills = {
       return `⚖️ **${val} ${m[2].trim()} = ${res} ${m[3].trim()}**`;
     }
 
-    // Currency (VND approximate reference rates)
-    const curMap = { vnd: 1, đồng: 1, đ: 1, usd: 25450, đô: 25450, eur: 27400, euro: 27400, jpy: 168, yên: 168, krw: 18.2, won: 18.2, cny: 3520, tệ: 3520, gbp: 32200 };
+    // Currency (live VND exchange rates when loaded, fallback reference rates)
+    const lr = this.liveCurrencyToVnd || {};
+    const curMap = {
+      vnd: 1, đồng: 1, đ: 1,
+      usd: lr.usd || 26000, đô: lr.usd || 26000,
+      eur: lr.eur || 28000, euro: lr.eur || 28000,
+      jpy: lr.jpy || 170, yên: lr.jpy || 170,
+      krw: lr.krw || 18.5, won: lr.krw || 18.5,
+      cny: lr.cny || 3600, tệ: lr.cny || 3600,
+      gbp: lr.gbp || 33000, bảng: lr.gbp || 33000,
+      aud: lr.aud || 16800, sgd: lr.sgd || 19500, thb: lr.thb || 760
+    };
     if (curMap[from] && curMap[to]) {
       const res = ((val * curMap[from]) / curMap[to]);
       const fmt = res >= 100 ? Math.round(res).toLocaleString("vi-VN") : res.toFixed(2);
-      return `💱 **${val.toLocaleString("vi-VN")} ${m[2].trim().toUpperCase()} ≈ ${fmt} ${m[3].trim().toUpperCase()}** *(tỷ giá tham khảo)*`;
+      const tag = this.liveCurrencyToVnd ? "tỷ giá trực tuyến hôm nay" : "tỷ giá tham khảo";
+      return `💱 **${val.toLocaleString("vi-VN")} ${m[2].trim().toUpperCase()} ≈ ${fmt} ${m[3].trim().toUpperCase()}** *(${tag})*`;
     }
 
     return null;

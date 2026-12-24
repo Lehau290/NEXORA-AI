@@ -1,9 +1,12 @@
 import asyncio
 import re
+import time
 import requests
 from flask import Blueprint, request, jsonify, Response
+from web_search_service import WebSearchService
 
 siri_bp = Blueprint("siri_bp", __name__)
+_CURRENCY_CACHE = {"ts": 0, "rates": None}
 
 VOICE_PRESETS = {
     "cute_vi": {"engine": "google", "tl": "vi"},
@@ -256,3 +259,42 @@ def synthesize_cute_female_voice():
         mimetype="audio/mpeg",
         headers={"Cache-Control": "no-store"}
     )
+
+
+@siri_bp.route("/search", methods=["GET"])
+def live_web_search():
+    """Live Internet & Google News search endpoint."""
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"success": False, "error": "Thiếu từ khóa tìm kiếm."}), 400
+    results = WebSearchService.search(q, max_results=6, fetch_top_page=True)
+    return jsonify({"success": True, "query": q, "results": results, "count": len(results)})
+
+
+@siri_bp.route("/currency", methods=["GET"])
+def live_currency_rates():
+    """Free live VND exchange rates cached for 30 minutes."""
+    now = time.time()
+    if _CURRENCY_CACHE["rates"] and (now - _CURRENCY_CACHE["ts"]) < 1800:
+        return jsonify({"success": True, "rates_to_vnd": _CURRENCY_CACHE["rates"], "cached": True})
+
+    try:
+        r = requests.get("https://open.er-api.com/v6/latest/VND", timeout=8)
+        if r.status_code == 200:
+            raw = r.json().get("rates", {})
+            rates_to_vnd = {"vnd": 1.0}
+            for code in ("USD", "EUR", "GBP", "JPY", "KRW", "CNY", "AUD", "SGD", "THB"):
+                v = raw.get(code)
+                if v and v > 0:
+                    rates_to_vnd[code.lower()] = round(1.0 / v, 4)
+            _CURRENCY_CACHE["rates"] = rates_to_vnd
+            _CURRENCY_CACHE["ts"] = now
+            return jsonify({"success": True, "rates_to_vnd": rates_to_vnd, "cached": False})
+    except Exception:
+        pass
+
+    return jsonify({
+        "success": True,
+        "rates_to_vnd": {"vnd": 1.0, "usd": 26000.0, "eur": 28000.0, "jpy": 170.0, "krw": 18.5, "cny": 3600.0, "gbp": 33000.0},
+        "cached": False
+    })

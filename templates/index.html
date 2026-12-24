@@ -675,6 +675,12 @@
                     <i data-lucide="mic" class="w-4 h-4"></i>
                   </button>
 
+                  <!-- Live Google / Web Search Toggle -->
+                  <button type="button" id="btn-web-search-toggle" onclick="Chat.toggleWebSearchMode()" class="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-cyan-500/20 border border-white/10 text-[11px] font-semibold text-slate-400 hover:text-cyan-200 flex items-center gap-1 transition-all" title="Bật/Tắt tìm thông tin trực tiếp trên Google & Internet cho mọi câu hỏi">
+                    <i data-lucide="globe" class="w-3 h-3 text-[#22D3EE]"></i>
+                    <span>Google</span>
+                  </button>
+
                   <!-- Agent Switcher Shortcut -->
                   <button onclick="window.location.hash='#/agents'" class="px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[11px] font-semibold text-slate-300 flex items-center gap-1">
                     <i data-lucide="bot" class="w-3 h-3 text-[#7C5CFC]"></i>
@@ -1861,6 +1867,7 @@
         <div class="text-[10px] font-bold uppercase tracking-wider text-[#22D3EE] mb-1.5 flex items-center gap-1.5">
           <span>✨ Phản hồi từ NEXORA Siri</span>
         </div>
+        <div id="siri-live-sources"></div>
         <div id="siri-live-response" class="markdown-body text-xs sm:text-sm text-slate-200 leading-relaxed"></div>
       </div>
 
@@ -1877,6 +1884,9 @@
         </button>
         <button type="button" id="siri-btn-followup" onclick="VoiceAssistant.toggleContinuousFollowUp()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-[#7C5CFC]/60 text-violet-300 font-semibold transition-all">
           ♾️ Hỏi tiếp: BẬT
+        </button>
+        <button type="button" id="siri-btn-websearch" onclick="VoiceAssistant.toggleLiveWebSearch()" class="px-3 py-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-cyan-400/60 text-cyan-300 font-semibold transition-all">
+          🌐 Google Live: BẬT
         </button>
         <select id="siri-voice-style-select" onchange="VoiceAssistant.setVoiceStyle(this.value)" class="px-2.5 py-1.5 rounded-xl bg-slate-900/80 border border-pink-400/40 text-pink-200 font-semibold focus:outline-none focus:border-pink-400" title="Chọn chất giọng nữ AI">
           <option value="cute_vi">🌸 Nữ đáng yêu (Ngọt ngào)</option>

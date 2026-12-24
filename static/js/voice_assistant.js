@@ -10,6 +10,7 @@ const VoiceAssistant = {
   wakeWordEnabled: false,
   autoSpeak: true,
   continuousFollowUp: true,
+  liveWebSearch: true,
   lang: "vi-VN",
   voiceStyle: "cute_vi", // 'cute_vi' | 'sweet_vi' | 'cute_en'
 
@@ -42,6 +43,7 @@ const VoiceAssistant = {
   init() {
     this.autoSpeak = localStorage.getItem("nexora_voice_autospeak") !== "false";
     this.continuousFollowUp = localStorage.getItem("nexora_voice_followup") !== "false";
+    this.liveWebSearch = localStorage.getItem("nexora_voice_websearch") !== "false";
     this.lang = localStorage.getItem("nexora_voice_lang") || "vi-VN";
     this.voiceStyle = localStorage.getItem("nexora_voice_style") || "cute_vi";
 
@@ -294,6 +296,18 @@ const VoiceAssistant = {
     showToast(this.autoSpeak ? "🔊 Đã bật tự động đọc câu trả lời." : "🔇 Đã tắt tự động đọc câu trả lời.", "info");
   },
 
+  toggleLiveWebSearch() {
+    this.liveWebSearch = !this.liveWebSearch;
+    localStorage.setItem("nexora_voice_websearch", String(this.liveWebSearch));
+    this.syncControlsUI();
+    showToast(
+      this.liveWebSearch
+        ? "🌐 Đã bật tìm thông tin Google/Internet trực tiếp cho Siri!"
+        : "🌐 Đã tắt tìm Internet trực tiếp (dùng kiến thức AI nội bộ).",
+      "info"
+    );
+  },
+
   toggleContinuousFollowUp() {
     this.continuousFollowUp = !this.continuousFollowUp;
     localStorage.setItem("nexora_voice_followup", String(this.continuousFollowUp));
@@ -461,6 +475,13 @@ const VoiceAssistant = {
       btnFollow.textContent = this.continuousFollowUp ? "♾️ Hỏi tiếp: BẬT" : "♾️ Hỏi tiếp: TẮT";
       btnFollow.classList.toggle("border-[#7C5CFC]/60", this.continuousFollowUp);
       btnFollow.classList.toggle("text-violet-300", this.continuousFollowUp);
+    }
+
+    const btnWeb = document.getElementById("siri-btn-websearch");
+    if (btnWeb) {
+      btnWeb.textContent = this.liveWebSearch ? "🌐 Google Live: BẬT" : "🌐 Google Live: TẮT";
+      btnWeb.classList.toggle("border-cyan-400/60", this.liveWebSearch);
+      btnWeb.classList.toggle("text-cyan-300", this.liveWebSearch);
     }
 
     const langSelect = document.getElementById("siri-lang-select");
@@ -739,6 +760,10 @@ const VoiceAssistant = {
 
     // 1. Check Siri Skills Engine FIRST (Device, Phone, Time, Weather, Smart Home, Music, Shortcuts)
     let promptForAI = cleanPrompt;
+    let forceWebSearch = false;
+    const sourcesEl = document.getElementById("siri-live-sources");
+    if (sourcesEl) sourcesEl.innerHTML = "";
+
     if (typeof SiriSkills !== "undefined") {
       try {
         const skillRes = await SiriSkills.tryHandleCommand(cleanPrompt);
@@ -765,12 +790,19 @@ const VoiceAssistant = {
         if (skillRes && skillRes.forwardToAI) {
           promptForAI = skillRes.forwardToAI;
         }
+        if (skillRes && skillRes.forceWebSearch) {
+          forceWebSearch = true;
+        }
       } catch (e) {
         console.warn("SiriSkills handler error:", e);
       }
     }
 
-    // 2. Otherwise forward to NEXORA AI (Gemini / ChatGPT / RAG / AI Memory)
+    if (forceWebSearch) {
+      this.updateResponseUI("🌐 *Đang tìm kiếm thông tin trực tiếp trên Google & Internet...*");
+    }
+
+    // 2. Otherwise forward to NEXORA AI (Live Google/Web Search + Gemini + RAG + AI Memory)
     if (window.location.hash !== "#/chat" && !window.location.hash.startsWith("#/chat?")) {
       window.location.hash = "#/chat";
       await new Promise(r => setTimeout(r, 350));
@@ -785,6 +817,20 @@ const VoiceAssistant = {
     try {
       const fullResponse = await Chat.sendVoicePrompt(promptForAI, {
         skipSiriSkills: true,
+        forceWebSearch: forceWebSearch || (this.liveWebSearch && /(tin tức|giá |hôm nay|mới nhất|tỷ giá|ai là|bóng đá|google|tìm kiếm|hiện tại|bao nhiêu)/i.test(promptForAI)),
+        onCitations: (citations) => {
+          const sEl = document.getElementById("siri-live-sources");
+          if (sEl && citations?.length) {
+            const webCits = citations.filter(c => c.url);
+            if (webCits.length) {
+              sEl.innerHTML = `<div class="flex flex-wrap gap-1.5 mb-2">${webCits.slice(0, 4).map(c => `
+                <a href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(c.title || c.document_name)}" class="px-2 py-0.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/40 text-[10px] font-semibold text-cyan-200 transition-colors">
+                  🌐 ${escapeHtml(c.document_name || "Web")}
+                </a>
+              `).join("")}</div>`;
+            }
+          }
+        },
         onChunk: (accText) => {
           if (this.isOverlayOpen()) {
             this.updateResponseUI(accText);
