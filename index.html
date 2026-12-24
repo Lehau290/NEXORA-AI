@@ -1459,6 +1459,30 @@
           </button>
         </div>
 
+        <!-- PC Power Control Bar (Sleep / Shutdown / Cancel / Wake-on-LAN) -->
+        <div class="p-5 rounded-3xl bg-[#151923] border border-[#7C5CFC]/25 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                <span>⚡</span>
+                <span>Điều Khiển Nguồn Máy Tính (Sleep • Tắt Máy • Bật Máy / Wake-on-LAN)</span>
+              </h3>
+              <p id="siri-power-lan-info" class="text-[11px] text-slate-400 mt-0.5">Hỗ trợ lệnh giọng nói: "Để máy ở chế độ sleep", "Tắt máy", "Hủy tắt máy", "Bật máy", "Bật máy sau 10 phút".</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" onclick="SiriSkills.triggerSystemPower('sleep', {delay_sec: 1.2})" class="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-200 text-xs font-bold transition-all">🌙 Chế Độ Sleep</button>
+              <button type="button" onclick="SiriSkills.triggerSystemPower('shutdown', {delay_sec: 15})" class="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-xs font-bold transition-all">⏻ Tắt Máy (15s)</button>
+              <button type="button" onclick="SiriSkills.triggerSystemPower('cancel_shutdown')" class="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 text-xs font-bold transition-all">🛑 Hủy Tắt Máy</button>
+              <button type="button" onclick="SiriSkills.triggerSystemPower('wake_screen')" class="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-emerald-200 text-xs font-bold transition-all">💡 Bật / Đánh Thức</button>
+            </div>
+          </div>
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-white/5">
+            <input id="siri-wol-mac-input" type="text" placeholder="Địa chỉ MAC máy tính để Bật máy qua mạng LAN (VD: AA:BB:CC:DD:EE:FF)..." class="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs font-mono text-slate-100">
+            <button type="button" onclick="SiriSkills.saveWolMac()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold">💾 Lưu MAC</button>
+            <button type="button" onclick="SiriSkills.triggerSystemPower('wol')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold">⚡ Bật Máy Qua Mạng (WoL)</button>
+          </div>
+        </div>
+
         <!-- Row 1: Smart Home + Entertainment & Shortcuts -->
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <!-- 5. Smart Home Hub -->
@@ -1842,7 +1866,7 @@
         ✨ "Chào chủ nhân! Em là hầu gái đáng yêu của người đây ạ~"
       </p>
     </div>
-    <img src="static/images/mascot/rope-maid-source-1192x1320.png" alt="Nexora Mascot Maid" width="90" height="90" loading="lazy" decoding="async" class="dsh-mascot-img cursor-pointer transition-transform hover:scale-110 active:scale-95" onclick="HarnessOS.interactMascot()" title="Bấm để được cô hầu gái dễ thương chăm sóc!">
+    <img src="static/images/mascot/rope-maid-thumb.png" alt="Nexora Mascot Maid" width="90" height="90" loading="lazy" decoding="async" class="dsh-mascot-img cursor-pointer transition-transform hover:scale-110 active:scale-95" onclick="HarnessOS.interactMascot()" title="Bấm để được cô hầu gái dễ thương chăm sóc!">
   </div>
   <!-- ============================================================
        IPHONE SIRI-STYLE FLOATING VOICE ASSISTANT OVERLAY & STANDBY PILL

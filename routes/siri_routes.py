@@ -517,3 +517,77 @@ def search_youtube_audio():
         return jsonify({"success": True, "query": q, "tracks": tracks, "count": len(tracks)})
     except Exception as e:
         return jsonify({"success": False, "error": f"Không tìm được bài hát trực tuyến: {str(e)}"}), 502
+
+
+# ============================================================
+# WINDOWS PC POWER CONTROLS (SLEEP / SHUTDOWN / CANCEL / WAKE & WoL)
+# ============================================================
+def _is_local_or_lan_request() -> bool:
+    ip = (request.remote_addr or "").strip()
+    if ip in ("127.0.0.1", "::1", "localhost"):
+        return True
+    return ip.startswith(("192.168.", "10.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31."))
+
+
+@siri_bp.route("/system/network-info", methods=["GET"])
+def get_system_network_info():
+    """Return local PC MAC & LAN IP for Wake-on-LAN setup."""
+    from system_power import get_local_network_info
+    if not _is_local_or_lan_request():
+        return jsonify({"success": False, "is_local": False, "error": "Chỉ khả dụng khi chạy NEXORA AI trên máy tính cục bộ."})
+    info = get_local_network_info()
+    info["success"] = True
+    info["is_local"] = True
+    return jsonify(info)
+
+
+@siri_bp.route("/system/power", methods=["POST"])
+def control_system_power():
+    """Execute Sleep / Shutdown / Restart / Cancel Shutdown / Wake Screen / Wake-on-LAN / Wake Timer."""
+    from auth import token_required
+    from system_power import (
+        is_windows, sleep_pc, shutdown_pc, restart_pc,
+        cancel_shutdown, wake_screen, send_wol_magic_packet,
+        schedule_wake_timer, get_local_network_info
+    )
+
+    @token_required
+    def handle():
+        data = request.get_json() or {}
+        action = (data.get("action") or "").strip().lower()
+
+        if action == "wol":
+            mac = (data.get("mac_address") or "").strip()
+            if not mac and _is_local_or_lan_request():
+                mac = get_local_network_info().get("mac_address", "")
+            res = send_wol_magic_packet(mac, broadcast_ip=data.get("broadcast_ip") or "255.255.255.255")
+            return jsonify(res), (200 if res.get("success") else 400)
+
+        if not is_windows() or not _is_local_or_lan_request():
+            return jsonify({
+                "success": False,
+                "error": "Lệnh điều khiển nguồn (Sleep / Tắt máy / Bật máy) chỉ chạy được trên máy tính Windows cục bộ (http://localhost:5000) hoặc qua trợ lý Seri chạy ngầm trên máy bạn."
+            }), 400
+
+        if action == "sleep":
+            res = sleep_pc(delay_sec=float(data.get("delay_sec", 1.2)))
+            return jsonify(res)
+        if action == "shutdown":
+            res = shutdown_pc(delay_sec=int(data.get("delay_sec", 15)))
+            return jsonify(res)
+        if action == "restart":
+            res = restart_pc(delay_sec=int(data.get("delay_sec", 15)))
+            return jsonify(res)
+        if action == "cancel_shutdown":
+            res = cancel_shutdown()
+            return jsonify(res)
+        if action == "wake_screen":
+            res = wake_screen()
+            return jsonify(res)
+        if action == "wake_timer":
+            res = schedule_wake_timer(int(data.get("delay_seconds", 60)))
+            return jsonify(res)
+
+        return jsonify({"success": False, "error": f"Hành động nguồn không hợp lệ: {action}"}), 400
+
+    return handle()

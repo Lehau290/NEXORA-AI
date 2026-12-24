@@ -47,7 +47,7 @@ const VoiceAssistant = {
   standaloneWakeRegex: /^\s*(?:(?:hey|hay|hây|hãy|ê|ơi|này|chào)\s*)?(?:siri|seri|si\s*ri|se\s*ri|sê\s*ri|sơ\s*ri|xiri|xi\s*ri|cd|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
 
   // Hands-free direct video & volume voice commands allowed in standby even without saying "Hey Seri"
-  directMediaControlRegex: /^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*(?:tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|tắt\s+nhạc|dừng\s+nhạc|(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi))*\s*[.!?]*\s*$/i,
+  directMediaControlRegex: /^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|tắt\s+nhạc|dừng\s+nhạc|(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi))*\s*[.!?]*\s*$/i,
 
   init() {
     this.autoSpeak = localStorage.getItem("nexora_voice_autospeak") !== "false";

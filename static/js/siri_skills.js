@@ -386,6 +386,78 @@ const SiriSkills = {
       };
     }
 
+    // === 1.0 PC POWER CONTROLS (SLEEP / SHUTDOWN / CANCEL / RESTART / WAKE & WoL) ===
+    if (/(hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|không\s+tắt\s+m[áấ]y|hủy\s+khởi\s+động|cancel\s+shutdown)/i.test(p)) {
+      const r = await this.triggerSystemPower("cancel_shutdown", {}, true);
+      return { handled: true, replyText: r.success ? "🛑 Dạ em đã hủy lệnh tắt máy ngay lập tức cho chủ nhân rồi ạ!" : `⚠️ ${r.error}` };
+    }
+    if (/(chế\s+độ\s+sleep|để\s+m[áấ]y.*(?:sleep|ngủ)|cho\s+m[áấ]y\s+ngủ|m[áấ]y\s+ngủ|ngủ\s+m[áấ]y|sleep\s+m[áấ]y|^sleep$|chế\s+độ\s+ngủ\s+(?:m[áấ]y|máy\s+tính))/i.test(p)) {
+      const r = await this.triggerSystemPower("sleep", { delay_sec: 1.5 }, true);
+      return {
+        handled: true,
+        pauseFollowUp: true,
+        replyText: r.success
+          ? "🌙 Dạ em sẽ đưa máy tính vào chế độ ngủ (Sleep) ngay bây giờ ạ. Chúc chủ nhân nghỉ ngơi vui vẻ!"
+          : `⚠️ ${r.error}`
+      };
+    }
+    if (/(khởi\s+động\s+lại\s+m[áấ]y|khởi\s+động\s+lại\s+máy\s+tính|restart\s+(?:m[áấ]y|pc|computer))/i.test(p)) {
+      const delay = /(ngay\s+lập\s+tức|\bngay\b)/i.test(p) ? 5 : 15;
+      const r = await this.triggerSystemPower("restart", { delay_sec: delay }, true);
+      return {
+        handled: true,
+        replyText: r.success
+          ? `🔄 Dạ em sẽ khởi động lại máy tính sau **${delay} giây** ạ. Nói **"Hủy tắt máy"** nếu bạn đổi ý nhé!`
+          : `⚠️ ${r.error}`
+      };
+    }
+    if (/(tắt\s+m[áấ]y(?:\s+tính)?|tắt\s+nguồn(?:\s+m[áấ]y)?|\bshutdown\b|shut\s+down)/i.test(p) && !p.includes("tắt trợ lý")) {
+      const delay = /(ngay\s+lập\s+tức|\bngay\b)/i.test(p) ? 5 : 15;
+      const r = await this.triggerSystemPower("shutdown", { delay_sec: delay }, true);
+      return {
+        handled: true,
+        replyText: r.success
+          ? `⏻ Dạ em sẽ tắt máy tính sau **${delay} giây** nữa ạ. Nếu đổi ý, chủ nhân chỉ cần nói **"Hủy tắt máy"** hoặc bấm nút bên dưới nhé!`
+          : `⚠️ ${r.error}`,
+        cardHtml: r.success
+          ? `<div class="mt-2"><button type="button" onclick="SiriSkills.triggerSystemPower('cancel_shutdown')" class="px-3.5 py-1.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/45 border border-rose-400/50 text-rose-200 text-xs font-bold">🛑 Hủy Tắt Máy Ngay</button></div>`
+          : ""
+      };
+    }
+    if (/(b[ậặ]t\s+m[áấ]y(?:\s+tính)?|mở\s+m[áấ]y(?:\s+tính)?|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|mở\s+màn\s+hình|wake\s+(?:up|pc|computer|on\s+lan))/i.test(p)) {
+      const hM = p.match(/sau\s+(\d+)\s*(?:giờ|tiếng)/i);
+      const mM = p.match(/sau\s+(\d+)\s*phút/i);
+      const sM = p.match(/sau\s+(\d+)\s*giây/i);
+      const wakeSec = (hM ? parseInt(hM[1], 10) * 3600 : 0) + (mM ? parseInt(mM[1], 10) * 60 : 0) + (sM ? parseInt(sM[1], 10) : 0);
+      if (wakeSec > 0) {
+        const r = await this.triggerSystemPower("wake_timer", { delay_seconds: wakeSec }, true);
+        return {
+          handled: true,
+          replyText: r.success
+            ? `⏰ Dạ em đã hẹn bộ đánh thức Windows tự bật máy từ chế độ Sleep sau **${wakeSec >= 60 ? Math.round(wakeSec / 60) + " phút" : wakeSec + " giây"}** rồi ạ!`
+            : `⚠️ ${r.error}`
+        };
+      }
+      const macM = p.match(/([0-9a-f]{2}[:-]){5}[0-9a-f]{2}/i);
+      const savedMac = (localStorage.getItem("nexora_wol_mac") || "").trim();
+      if (macM || p.includes("lan") || p.includes("từ xa")) {
+        const r = await this.triggerSystemPower("wol", { mac_address: macM ? macM[0] : savedMac }, true);
+        return {
+          handled: true,
+          replyText: r.success
+            ? `⚡ Dạ em đã gửi gói tín hiệu **Wake-on-LAN** tới máy **${r.mac_address || savedMac}** để bật máy qua mạng rồi ạ!`
+            : `⚠️ ${r.error}`
+        };
+      }
+      const r = await this.triggerSystemPower("wake_screen", {}, true);
+      return {
+        handled: true,
+        replyText: r.success
+          ? "⚡ Dạ em đã bật sáng và đánh thức máy tính cho chủ nhân rồi ạ!"
+          : `⚠️ ${r.error}`
+      };
+    }
+
     // === 1. DEVICE & APP CONTROL ===
     // 1.1 Camera / Take photo
     if (/(chụp ảnh|chụp hình|mở camera|mở máy ảnh|take a photo|open camera)/i.test(p)) {
@@ -963,6 +1035,67 @@ const SiriSkills = {
         </a>
       </div>
     `;
+  },
+
+  async triggerSystemPower(action, extra = {}, silentToast = false) {
+    try {
+      const payload = { action, ...extra };
+      if (action === "wol" && !payload.mac_address) {
+        const inp = document.getElementById("siri-wol-mac-input");
+        payload.mac_address = (inp?.value || localStorage.getItem("nexora_wol_mac") || "").trim();
+      }
+      const res = await API.post("/api/siri/system/power", payload);
+      if (!silentToast && res.success) {
+        const msgMap = {
+          sleep: "🌙 Đang đưa máy tính vào chế độ Sleep...",
+          shutdown: `⏻ Sẽ tắt máy sau ${res.delay_sec || 15} giây (bấm 'Hủy Tắt Máy' nếu đổi ý).`,
+          restart: `🔄 Sẽ khởi động lại máy sau ${res.delay_sec || 15} giây.`,
+          cancel_shutdown: "🛑 Đã hủy lệnh tắt máy thành công!",
+          wake_screen: "⚡ Đã bật sáng & đánh thức máy tính!",
+          wol: `⚡ Đã gửi gói Wake-on-LAN tới ${res.mac_address || "máy tính"}!`,
+          wake_timer: "⏰ Đã hẹn giờ tự bật máy từ chế độ Sleep!"
+        };
+        showToast(msgMap[action] || "Đã thực thi lệnh nguồn máy tính!", "success");
+      }
+      return res;
+    } catch (e) {
+      const msg = e.message || "Không thể điều khiển nguồn máy tính từ môi trường này.";
+      if (!silentToast) showToast(msg, "warning");
+      return { success: false, error: msg };
+    }
+  },
+
+  async loadPowerNetworkInfo() {
+    const macInp = document.getElementById("siri-wol-mac-input");
+    const infoEl = document.getElementById("siri-power-lan-info");
+    if (!macInp && !infoEl) return;
+    const savedMac = localStorage.getItem("nexora_wol_mac") || "";
+    if (macInp && savedMac && !macInp.value) macInp.value = savedMac;
+    try {
+      const r = await fetch("/api/siri/system/network-info").then(x => x.json());
+      if (r && r.success && r.mac_address) {
+        if (macInp && !macInp.value) {
+          macInp.value = r.mac_address;
+          localStorage.setItem("nexora_wol_mac", r.mac_address);
+        }
+        if (infoEl) {
+          infoEl.textContent = `PC: ${r.hostname} • LAN: http://${r.lan_ip}:5000 • MAC: ${r.mac_address}`;
+        }
+      } else if (infoEl) {
+        infoEl.textContent = "Mở http://localhost:5000 hoặc dùng Seri chạy ngầm trên Windows để điều khiển Sleep / Tắt / Bật máy.";
+      }
+    } catch {}
+  },
+
+  saveWolMac() {
+    const inp = document.getElementById("siri-wol-mac-input");
+    const val = (inp?.value || "").trim();
+    if (!val) {
+      showToast("Vui lòng nhập địa chỉ MAC (VD: AA:BB:CC:DD:EE:FF).", "warning");
+      return;
+    }
+    localStorage.setItem("nexora_wol_mac", val);
+    showToast("Đã lưu địa chỉ MAC cho Wake-on-LAN!", "success");
   },
 
   setVolume(val) {
@@ -1758,6 +1891,7 @@ const SiriSkills = {
     }
 
     // 5. Shortcuts
+    this.loadPowerNetworkInfo();
     const scEl = document.getElementById("siri-hub-shortcuts");
     if (scEl) {
       scEl.innerHTML = shortcuts.map(sc => `

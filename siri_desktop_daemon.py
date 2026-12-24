@@ -38,6 +38,10 @@ from config import Config
 from ai_service import get_ai_provider
 from web_search_service import WebSearchService
 from routes.siri_routes import _synthesize_google_female_tts, _SIRI_SESSION, WMO_WEATHER_VI, CITY_ALIASES, fetch_youtube_videos
+from system_power import (
+    sleep_pc, shutdown_pc, restart_pc, cancel_shutdown,
+    wake_screen, send_wol_magic_packet, schedule_wake_timer, get_local_network_info
+)
 
 LOG_FILE = BASE_DIR / "siri_daemon.log"
 CACHE_DIR = Path(tempfile.gettempdir()) / "nexora_siri_audio"
@@ -205,6 +209,10 @@ def preload_greeting():
             "Dạ em đã giảm âm lượng xuống cho chủ nhân rồi ạ.",
             "Dạ em đã tắt tiếng hệ thống ạ.",
             "Dạ em đã mở lại âm thanh cho chủ nhân rồi ạ.",
+            "Dạ em sẽ đưa máy tính vào chế độ ngủ ngay bây giờ ạ. Chúc chủ nhân nghỉ ngơi vui vẻ!",
+            "Dạ em sẽ tắt máy tính sau 15 giây nữa ạ. Nếu đổi ý chủ nhân chỉ cần nói Hủy tắt máy nhé!",
+            "Dạ em đã hủy lệnh tắt máy ngay lập tức cho chủ nhân rồi ạ!",
+            "Dạ em đã bật sáng và đánh thức máy tính cho chủ nhân rồi ạ!",
         ]
         for phrase in common_phrases:
             try:
@@ -363,9 +371,12 @@ END_CHAT_PATTERNS = re.compile(
 
 # Direct hands-free voice shortcuts allowed even in standby (no "Hey Seri" required)
 # Kept strict (^...$) so normal speech/video audio won't falsely trigger!
+# Destructive power commands (shutdown/sleep) still require waking Seri first for safety,
+# while "hủy tắt máy" & "bật máy" work immediately!
 DIRECT_MEDIA_CONTROL_RE = re.compile(
     r"^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*"
-    r"(?:tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|"
+    r"(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|mở\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|"
+    r"tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|"
     r"tắt\s+nhạc|dừng\s+nhạc|tạm\s+dừng\s+nhạc|"
     r"(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|"
     r"(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|"
@@ -526,8 +537,79 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
             send_windows_media_key(0xB1)
         return "Dạ em đã quay lại video trước rồi ạ."
 
-    # 5. Lock Windows screen
+    # 5. Windows PC Power Controls: Cancel Shutdown, Sleep, Shutdown, Restart, Wake / Turn On PC, Lock Screen
+    # 5.1 Cancel Shutdown ("hủy tắt máy", "đừng tắt máy", "không tắt máy nữa")
+    if re.search(r"(hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|không\s+tắt\s+m[áấ]y|hủy\s+khởi\s+động|cancel\s+shutdown)", p):
+        if media_ctrl:
+            media_ctrl("cancel_shutdown")
+        else:
+            cancel_shutdown()
+        return "Dạ em đã hủy lệnh tắt máy ngay lập tức cho chủ nhân rồi ạ!"
+
+    # 5.2 Put PC into Sleep Mode ("để máy ở chế độ sleep", "chế độ sleep", "cho máy ngủ", "chế độ ngủ máy", "sleep")
+    if re.search(r"(chế\s+độ\s+sleep|để\s+m[áấ]y.*(?:sleep|ngủ)|cho\s+m[áấ]y\s+ngủ|m[áấ]y\s+ngủ|ngủ\s+m[áấ]y|sleep\s+m[áấ]y|^sleep$|chế\s+độ\s+ngủ\s+(?:m[áấ]y|máy\s+tính))", p):
+        # Optional timed wake-up requested at the same time? e.g. "ngủ và bật máy sau 10 phút"
+        if media_ctrl:
+            media_ctrl("sleep")
+            return "Dạ em sẽ đưa máy tính vào chế độ ngủ ngay bây giờ ạ. Chúc chủ nhân nghỉ ngơi vui vẻ!"
+        speak_female("Dạ em sẽ đưa máy tính vào chế độ ngủ ngay bây giờ ạ. Chúc chủ nhân nghỉ ngơi vui vẻ!")
+        sleep_pc(delay_sec=0.4)
+        return ""
+
+    # 5.3 Restart PC ("khởi động lại máy", "restart máy")
+    if re.search(r"(khởi\s+động\s+lại\s+m[áấ]y|khởi\s+động\s+lại\s+máy\s+tính|restart\s+(?:m[áấ]y|pc|computer))", p):
+        delay = 5 if re.search(r"(ngay\s+lập\s+tức|\bngay\b)", p) else 15
+        if media_ctrl:
+            media_ctrl("restart", delay)
+        else:
+            restart_pc(delay_sec=delay)
+        return f"Dạ em sẽ khởi động lại máy tính sau {delay} giây nữa ạ. Nếu đổi ý chủ nhân chỉ cần nói Hủy tắt máy nhé!"
+
+    # 5.4 Shutdown PC ("tắt máy", "tắt máy tính", "tắt nguồn", "shutdown")
+    if re.search(r"(tắt\s+m[áấ]y(?:\s+tính)?|tắt\s+nguồn(?:\s+m[áấ]y)?|\bshutdown\b|shut\s+down)", p) and "tắt trợ lý" not in p:
+        delay = 5 if re.search(r"(ngay\s+lập\s+tức|\bngay\b)", p) else 15
+        if media_ctrl:
+            media_ctrl("shutdown", delay)
+        else:
+            shutdown_pc(delay_sec=delay)
+        return f"Dạ em sẽ tắt máy tính sau {delay} giây nữa ạ. Nếu đổi ý chủ nhân chỉ cần nói Hủy tắt máy nhé!"
+
+    # 5.5 Wake / Turn On PC ("bật máy", "bặt máy", "bật mấy", "mở máy", "đánh thức máy", "bật màn hình", "bật máy sau X phút")
+    if re.search(r"(b[ậặ]t\s+m[áấ]y(?:\s+tính)?|mở\s+m[áấ]y(?:\s+tính)?|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|mở\s+màn\s+hình|wake\s+(?:up|pc|computer|on\s+lan))", p) and "máy tính" not in p.replace("bật máy tính", "").replace("bặt máy tính", "").replace("mở máy tính", ""):
+        # Check for scheduled auto-wake from Sleep ("bật máy sau 10 phút", "bật máy sau 1 giờ")
+        h_m = re.search(r"sau\s+(\d+)\s*(?:giờ|tiếng)", p)
+        m_m = re.search(r"sau\s+(\d+)\s*phút", p)
+        s_m = re.search(r"sau\s+(\d+)\s*giây", p)
+        wake_sec = (int(h_m.group(1)) * 3600 if h_m else 0) + (int(m_m.group(1)) * 60 if m_m else 0) + (int(s_m.group(1)) if s_m else 0)
+        if wake_sec > 0:
+            if media_ctrl:
+                media_ctrl("wake_timer", wake_sec)
+            else:
+                schedule_wake_timer(wake_sec)
+            return f"Dạ em đã hẹn bộ đánh thức Windows tự bật máy từ chế độ Sleep sau {wake_sec // 60 if wake_sec >= 60 else wake_sec} {'phút' if wake_sec >= 60 else 'giây'} nữa rồi ạ!"
+
+        # Check if a specific MAC address was passed or Wake-on-LAN requested
+        mac_m = re.search(r"([0-9a-f]{2}[:-]){5}[0-9a-f]{2}", p)
+        if mac_m or "lan" in p or "từ xa" in p:
+            target_mac = mac_m.group(0) if mac_m else get_local_network_info().get("mac_address", "")
+            if media_ctrl:
+                media_ctrl("wol", target_mac)
+            else:
+                send_wol_magic_packet(target_mac)
+            return "Dạ em đã gửi tín hiệu Wake-on-LAN để bật máy tính qua mạng rồi ạ!"
+
+        # Immediate wake screen & keep PC awake
+        if media_ctrl:
+            media_ctrl("wake_screen")
+        else:
+            wake_screen()
+        return "Dạ em đã bật sáng và đánh thức máy tính cho chủ nhân rồi ạ!"
+
+    # 5.6 Lock Windows screen
     if "khóa màn hình" in p or "lock screen" in p:
+        if media_ctrl:
+            media_ctrl("lock_screen")
+            return "Dạ em khóa màn hình ngay cho chủ nhân ạ."
         speak_female("Dạ em khóa màn hình ngay cho chủ nhân ạ.")
         ctypes.windll.user32.LockWorkStation()
         return ""
@@ -710,16 +792,9 @@ class ContinuousMicListener:
             return ""
 
         pcm_float = np.concatenate(speech_blocks)
-        pcm_int16 = np.clip(pcm_float * 32767.0, -32768, 32767).astype(np.int16)
+        pcm_bytes = np.clip(pcm_float * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(SAMPLE_RATE)
-            wf.writeframes(pcm_int16.tobytes())
-
-        audio_data = sr.AudioData(pcm_int16.tobytes(), SAMPLE_RATE, 2)
+        audio_data = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
         try:
             text = self.recognizer.recognize_google(audio_data, language="vi-VN")
             return (text or "").strip()
@@ -742,9 +817,18 @@ def main():
 
     in_conversation = False
     conv_last_activity = 0.0
+    last_loop_wall = time.time()
 
     while True:
         try:
+            # Detect automatic wake-up after Windows Sleep (time jump > 25s) and smoothly recalibrate mic!
+            now_wall = time.time()
+            if (now_wall - last_loop_wall) > 25.0:
+                log("[Phát hiện máy vừa thức dậy từ chế độ Sleep -> tự động khởi tạo lại Micro mượt mà]")
+                in_conversation = False
+                time.sleep(1.0)
+                listener.calibrate_noise(0.5)
+            last_loop_wall = time.time()
             # In continuous conversation mode, keep listening for up to 18s (ignoring stray ambient noise clicks)
             if in_conversation:
                 remaining = 18.0 - (time.time() - conv_last_activity)

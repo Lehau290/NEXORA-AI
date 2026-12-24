@@ -300,7 +300,14 @@ const App = {
     }
   },
 
-  async loadSidebarConversations() {
+  _sidebarLoadTimer: null,
+
+  loadSidebarConversations() {
+    if (this._sidebarLoadTimer) clearTimeout(this._sidebarLoadTimer);
+    this._sidebarLoadTimer = setTimeout(() => this._fetchSidebarConversations(), 120);
+  },
+
+  async _fetchSidebarConversations() {
     const container = document.getElementById("sidebar-conversations-list");
     if (!container) return;
 
