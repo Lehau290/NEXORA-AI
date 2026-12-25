@@ -25,7 +25,8 @@ class MipuBrain(
     private val context: Context,
     private val appLauncher: MipuAppLauncher,
     private val voicePlayer: MipuVoicePlayer,
-    private val alarmManager: MipuAlarmManager
+    private val alarmManager: MipuAlarmManager,
+    private val contactCaller: MipuContactCaller
 ) {
     companion object {
         const val CLOUD_BASE_URL = "https://nexora-ai-sprb.onrender.com"
@@ -93,6 +94,14 @@ class MipuBrain(
         "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi|làm\\s+ơn)\\s+)*(?:mở|bật|vào|chơi|lướt|xem|chạy|khởi\\s+động)\\s+(?:ứng\\s+dụng\\s+|app\\s+|game\\s+|phần\\s+mềm\\s+|ngân\\s+hàng\\s+|ví\\s+)?(.{2,36})\\s*[.!?]*\\s*$",
         RegexOption.IGNORE_CASE
     )
+    private val phoneCallIntentRegex = Regex(
+        "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi|mipu\\s+ơi|làm\\s+ơn)\\s+)*(?:gọi\\s+điện\\s+thoại|gọi\\s+điện|gọi\\s+số|gọi\\s+loa\\s+ngoài|gọi|alo)(?:\\s+(?:cho|tới|đến))?\\s+(.{1,40})\\s*[.!?]*\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val nonCallExclusionRegex = Regex(
+        "(?:gọi\\s+(?:tôi|anh|em)\\s+dậy|gọi\\s+là|gọi\\s+tên|gọi\\s+món|gọi\\s+xe|gọi\\s+grab|gọi\\s+taxi|hey\\s+mipu|mipu\\s+ơi)",
+        RegexOption.IGNORE_CASE
+    )
     private val creatorRegex = Regex(
         "(?:(?:người\\s+(?:đã\\s+)?tạo|ai\\s+(?:là\\s+người\\s+)?(?:đã\\s+)?(?:tạo|làm|viết|lập\\s+trình|sinh)|cha\\s+đẻ|cha\\s+của|bố\\s+của|tác\\s+giả).*(?:bạn|em|mipu|mi\\s*pu|nexora|trợ\\s+lý|ai\\s+này)|" +
         "(?:bạn|em|mipu|nexora).*(?:do\\s+ai\\s+tạo|ai\\s+tạo\\s+ra|cha\\s+đẻ.*là\\s+ai))",
@@ -124,6 +133,16 @@ class MipuBrain(
     fun matchDirectStandbyCommand(alts: List<String>): String? {
         for (a in alts) {
             if (directShortcutRegex.matches(a)) return a
+        }
+        // Direct hands-free phone call in standby ONLY when target matches a real phone number or real Contact!
+        for (a in alts) {
+            if (nonCallExclusionRegex.containsMatchIn(a)) continue
+            val cm = phoneCallIntentRegex.find(a)
+            if (cm != null) {
+                val targetRaw = cm.groupValues[1].trim()
+                val (contact, phone) = contactCaller.resolveTarget(targetRaw)
+                if (contact != null || !phone.isNullOrEmpty()) return a
+            }
         }
         for (a in alts) {
             val m = directOpenAppRegex.find(a)
@@ -271,14 +290,44 @@ class MipuBrain(
             return Pair(rep, false)
         }
 
-        // 5. Phone Dialer ("gọi số 09...")
-        val dialM = Regex("(?:gọi\\s+điện(?:\\s+cho)?|gọi\\s+số)\\s+([0-9\\s.+]{8,15})").find(low)
-        if (dialM != null) {
-            val rep = appLauncher.dialPhone(dialM.groupValues[1])
-            recordTurn(raw, rep)
-            MipuStateBus.log("Mipu: $rep")
-            voicePlayer.speakBlocking(rep)
-            return Pair(rep, true)
+        // 5. Auto Phone Call by Contact Name OR Number ("Gọi mẹ", "Gọi điện cho anh Hùng", "Gọi loa ngoài cho ba", "Gọi số 09...")
+        if (!nonCallExclusionRegex.containsMatchIn(low)) {
+            val callM = phoneCallIntentRegex.find(norm)
+            if (callM != null) {
+                val rawTarget = callM.groupValues[1].trim()
+                val useSpeaker = low.contains("loa ngoài")
+                val cleanedTarget = contactCaller.cleanContactQuery(rawTarget)
+                val (contact, phoneNum) = contactCaller.resolveTarget(cleanedTarget)
+
+                if (!phoneNum.isNullOrEmpty()) {
+                    val who = contact?.name ?: phoneNum
+                    val canAuto = contactCaller.hasCallPermission()
+                    val preMsg = if (canAuto) {
+                        "Dạ em đang gọi điện cho $who ngay đây ạ!"
+                    } else {
+                        "Dạ em đã mở số của $who rồi ạ! Chủ nhân nhớ bấm nút Quyền Gọi trong Mipu AI để lần sau em tự bấm gọi luôn nhé!"
+                    }
+                    recordTurn(raw, preMsg)
+                    MipuStateBus.log("📞 Mipu gọi điện: $who ($phoneNum)" + if (canAuto) " [Tự gọi]" else " [Mở bàn phím]")
+                    // Speak confirmation FIRST cleanly before phone call audio takes over mic & speaker!
+                    voicePlayer.speakBlocking(preMsg)
+                    Thread.sleep(150)
+                    contactCaller.placeCall(phoneNum, who, speakerphone = useSpeaker)
+                    return Pair(preMsg, true)
+                } else if (!contactCaller.hasContactsPermission()) {
+                    val rep = "Dạ em chưa được cấp quyền đọc Danh bạ để tìm số của $cleanedTarget ạ. Chủ nhân mở app Mipu AI bấm nút Quyền Gọi & Danh bạ giúp em nhé!"
+                    recordTurn(raw, rep)
+                    MipuStateBus.log("📞 Cần cấp quyền Danh bạ để tìm: $cleanedTarget")
+                    voicePlayer.speakBlocking(rep)
+                    return Pair(rep, false)
+                } else if (Regex("(?:gọi\\s+điện|gọi\\s+cho|gọi\\s+số|gọi\\s+loa\\s+ngoài)", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+                    val rep = "Dạ em tìm trong danh bạ chưa thấy ai tên $cleanedTarget ạ. Chủ nhân có muốn đọc số điện thoại hoặc nói lại tên lưu trong danh bạ giúp em không ạ?"
+                    recordTurn(raw, rep)
+                    MipuStateBus.log("📞 Không tìm thấy liên hệ '$cleanedTarget' trong danh bạ")
+                    voicePlayer.speakBlocking(rep)
+                    return Pair(rep, false)
+                }
+            }
         }
 
         // 6. Direct YouTube Video Playback

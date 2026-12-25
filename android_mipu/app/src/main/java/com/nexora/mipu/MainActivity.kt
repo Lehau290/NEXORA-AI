@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var toggleBtn: Button
     private lateinit var speakerRouteBtn: Button
     private lateinit var overlayBtn: Button
+    private lateinit var callPermBtn: Button
     private lateinit var batteryBtn: Button
     private lateinit var directKeyBtn: Button
     private lateinit var sensitiveBtn: Button
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var textInput: EditText
     private lateinit var appLauncher: MipuAppLauncher
     private lateinit var alarmMgr: MipuAlarmManager
+    private lateinit var contactCaller: MipuContactCaller
 
     private val stateListener: () -> Unit = {
         runOnUiThread { refreshUi() }
@@ -104,6 +106,7 @@ class MainActivity : AppCompatActivity() {
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         appLauncher = MipuAppLauncher(this)
         alarmMgr = MipuAlarmManager(this)
+        contactCaller = MipuContactCaller(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#080A12"))
@@ -297,20 +300,26 @@ class MainActivity : AppCompatActivity() {
             bottomMargin = dp(6)
         })
 
-        // 5. Realme / Xiaomi Background Keep-Alive, Overlay & Zero-Server Direct Key Row
+        // 5. Realme / Xiaomi Background Keep-Alive, Overlay, Contacts/Call & Zero-Server Key Row
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 4f
         }
         overlayBtn = makeSmallBtn("🪟 Mở App ngầm") { requestOverlayPermission() }
-        batteryBtn = makeSmallBtn("🔋 Tắt giới hạn pin") { requestIgnoreBatteryOptimization() }
-        val autostartBtn = makeSmallBtn("🚀 Tự chạy") { openAutostartSettings() }
-        directKeyBtn = makeSmallBtn("🔑 0-Server Key") { showDirectKeyDialog() }
+        callPermBtn = makeSmallBtn("📞 Gọi & Danh bạ") { requestCallAndContactsPermissions() }
+        batteryBtn = makeSmallBtn("🔋 Pin") { requestIgnoreBatteryOptimization() }
+        directKeyBtn = makeSmallBtn("🔑 0-Server") { showDirectKeyDialog() }
         row2.addView(overlayBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        row2.addView(callPermBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
         row2.addView(batteryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
-        row2.addView(autostartBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
         row2.addView(directKeyBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(5)
+        })
+        val autostartRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val autostartBtn = makeSmallBtn("🚀 Cài đặt Tự chạy & Cửa sổ nền (Realme / Xiaomi)") { openAutostartSettings() }
+        autostartRow.addView(autostartBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(autostartRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(6)
         })
 
@@ -493,9 +502,24 @@ class MainActivity : AppCompatActivity() {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun requestCallAndContactsPermissions() {
+        val needed = ArrayList<String>()
+        if (!contactCaller.hasContactsPermission()) needed.add(Manifest.permission.READ_CONTACTS)
+        if (!contactCaller.hasCallPermission()) needed.add(Manifest.permission.CALL_PHONE)
+        if (needed.isEmpty()) {
+            val cnt = contactCaller.loadContacts(true).size
+            Toast.makeText(this, "✅ Đã bật quyền Gọi điện tự động & Danh bạ ($cnt liên hệ)! Nói \"Gọi cho [tên]\" để gọi ngay!", Toast.LENGTH_LONG).show()
+            refreshUi()
+        } else {
+            ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1002)
+        }
+    }
+
     private fun requestNeededPermissions() {
         val perms = ArrayList<String>()
         if (!hasMicPermission()) perms.add(Manifest.permission.RECORD_AUDIO)
+        if (!contactCaller.hasContactsPermission()) perms.add(Manifest.permission.READ_CONTACTS)
+        if (!contactCaller.hasCallPermission()) perms.add(Manifest.permission.CALL_PHONE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -683,6 +707,12 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == 1001 && hasMicPermission()) {
             ContextCompat.startForegroundService(this, Intent(this, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_START))
         }
+        if (requestCode == 1002 || requestCode == 1001) {
+            Thread {
+                contactCaller.loadContacts(true)
+                runOnUiThread { refreshUi() }
+            }.start()
+        }
     }
 
     private fun refreshUi() {
@@ -701,11 +731,14 @@ class MainActivity : AppCompatActivity() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         batteryBtn.text = if (pm.isIgnoringBatteryOptimizations(packageName)) "✅ Pin: Không giới hạn" else "🔋 Tắt tiết kiệm pin"
         val hasOverlay = try { Settings.canDrawOverlays(this) } catch (_: Exception) { false }
-        overlayBtn.text = if (hasOverlay) "✅ Mở App: BẬT" else "🪟 Mở App ngầm"
+        overlayBtn.text = if (hasOverlay) "✅ Mở App" else "🪟 Mở App"
         overlayBtn.background = if (hasOverlay) roundedBg("#064E3B", 13, "#10B981") else roundedBg("#78350F", 13, "#F59E0B")
+        val hasPhoneAndContacts = contactCaller.hasContactsPermission() && contactCaller.hasCallPermission()
+        callPermBtn.text = if (hasPhoneAndContacts) "✅ Gọi tự động" else "📞 Quyền Gọi"
+        callPermBtn.background = if (hasPhoneAndContacts) roundedBg("#064E3B", 13, "#10B981") else roundedBg("#78350F", 13, "#F59E0B")
         val hasDirectKey = (getSharedPreferences(MipuBackgroundService.PREFS_NAME, Context.MODE_PRIVATE)
             .getString(MipuBrain.PREF_DIRECT_GEMINI_KEY, "")?.trim()?.length ?: 0) >= 20
-        directKeyBtn.text = if (hasDirectKey) "✅ 0-Server AI" else "🔑 0-Server Key"
+        directKeyBtn.text = if (hasDirectKey) "✅ 0-Server" else "🔑 0-Server"
         directKeyBtn.background = if (hasDirectKey) roundedBg("#064E3B", 13, "#10B981") else roundedBg("#161C2E", 13, "#2A3550")
         if (MipuStateBus.isAlarmActive) {
             alarmStatusTv.text = "🔔 ĐANG BÁO THỨC! Tắt thông báo để trả lời Mipu hoặc bấm Dậy rồi"

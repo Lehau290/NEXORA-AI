@@ -61,6 +61,7 @@ class MipuBackgroundService : Service() {
     private lateinit var voicePlayer: MipuVoicePlayer
     private lateinit var appLauncher: MipuAppLauncher
     private lateinit var alarmManager: MipuAlarmManager
+    private lateinit var contactCaller: MipuContactCaller
     private lateinit var brain: MipuBrain
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -85,7 +86,8 @@ class MipuBackgroundService : Service() {
         voicePlayer = MipuVoicePlayer(this)
         appLauncher = MipuAppLauncher(this)
         alarmManager = MipuAlarmManager(this)
-        brain = MipuBrain(this, appLauncher, voicePlayer, alarmManager)
+        contactCaller = MipuContactCaller(this)
+        brain = MipuBrain(this, appLauncher, voicePlayer, alarmManager, contactCaller)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -461,6 +463,7 @@ class MipuBackgroundService : Service() {
         MipuStateBus.log("=== MIPU ANDROID 24/7 (MICRO • LOA • BÁO THỨC THÔNG MINH) ĐÃ BẬT ===")
         voicePlayer.preloadCommonPhrasesAsync()
         Thread { appLauncher.refreshAppIndex(true) }.start()
+        Thread { contactCaller.loadContacts(true) }.start()
         alarmManager.syncNextAlarmDisplay()
 
         // Keep Render Cloud permanently warm (0s cold start!) every 9 min even when PC & local server are OFF!
@@ -501,6 +504,16 @@ class MipuBackgroundService : Service() {
 
         while (running) {
             try {
+                // Pause background mic cleanly while a real phone call is ringing or active so Mipu NEVER interferes!
+                val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                if (am.mode == android.media.AudioManager.MODE_IN_CALL ||
+                    am.mode == android.media.AudioManager.MODE_RINGTONE ||
+                    am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+                ) {
+                    Thread.sleep(1000)
+                    continue
+                }
+
                 // PRIORITY 0: Smart Wake-Up Alarm State Machine takes highest priority!
                 if (alarmMode != AlarmMode.IDLE || alarmEvents.isNotEmpty()) {
                     runAlarmLoopStep()
