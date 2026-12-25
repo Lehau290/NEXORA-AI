@@ -18,7 +18,8 @@ import java.util.TimeZone
 class MipuBrain(
     private val context: Context,
     private val appLauncher: MipuAppLauncher,
-    private val voicePlayer: MipuVoicePlayer
+    private val voicePlayer: MipuVoicePlayer,
+    private val alarmManager: MipuAlarmManager
 ) {
     companion object {
         const val CLOUD_BASE_URL = "https://nexora-ai-sprb.onrender.com"
@@ -69,6 +70,7 @@ class MipuBrain(
     private val directShortcutRegex = Regex(
         "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi)\\s+)*" +
         "(?:bật\\s+đèn\\s+pin|tắt\\s+đèn\\s+pin|" +
+        "(?:đặt|hẹn)\\s+(?:giờ\\s+)?báo\\s+thức.*|hẹn\\s+giờ\\s+\\d+.*|hủy\\s+báo\\s+thức|xóa\\s+báo\\s+thức|tắt\\s+báo\\s+thức|" +
         "(?:mở|xem|lướt|vào|bật)\\s+(?:tik\\s*tok|tích\\s+tốc|tít\\s+tốc)|" +
         "(?:tăng|giảm|hạ|chỉnh|đặt)\\s+âm\\s+lư[ợơo]ng(?:\\s+(?:lên|xuống|thêm|về|mức|\\d{1,3}\\s*%?)){0,3}|" +
         "tắt\\s+tiếng|mở\\s+tiếng|bật\\s+tiếng)" +
@@ -169,6 +171,48 @@ class MipuBrain(
             MipuStateBus.log("Mipu: $rep")
             voicePlayer.speakBlocking(rep)
             return Pair(rep, false)
+        }
+
+        // 2.5 Smart Wake-Up Alarm Scheduling / Canceling / Checking on Phone!
+        if (Regex("(hủy\\s+báo\\s+thức|xóa\\s+báo\\s+thức|tắt\\s+(?:hết\\s+)?báo\\s+thức)").containsMatchIn(low)) {
+            alarmManager.cancelScheduledAlarm()
+            alarmManager.stopAlarmCompletely()
+            val rep = "Dạ em đã hủy và tắt báo thức trên điện thoại cho chủ nhân rồi ạ!"
+            recordTurn(raw, rep)
+            MipuStateBus.log("Mipu [Báo thức]: $rep")
+            voicePlayer.speakBlocking(rep)
+            return Pair(rep, false)
+        }
+        if (Regex("(kiểm\\s+tra\\s+báo\\s+thức|có\\s+báo\\s+thức\\s+nào|mấy\\s+giờ\\s+báo\\s+thức|xem\\s+báo\\s+thức)").containsMatchIn(low)) {
+            val info = alarmManager.syncNextAlarmDisplay()
+            val rep = if (info.startsWith("⏰")) {
+                "Dạ hiện tại chủ nhân đang có lịch báo thức vào lúc ${info.removePrefix("⏰ ").trim()} ạ! Chủ nhân có muốn đổi giờ hay đặt thêm không ạ?"
+            } else {
+                "Dạ hiện tại chưa có lịch báo thức nào được đặt ạ. Chủ nhân muốn em hẹn báo thức lúc mấy giờ nè?"
+            }
+            recordTurn(raw, rep)
+            MipuStateBus.log("Mipu [Báo thức]: $rep")
+            voicePlayer.speakBlocking(rep)
+            return Pair(rep, false)
+        }
+        if (Regex("(báo\\s+thức|hẹn\\s+giờ|gọi\\s+(?:tôi|anh|em)\\s+dậy)").containsMatchIn(low)) {
+            val parsed = alarmManager.parseVietnameseAlarmCommand(norm)
+            if (parsed != null) {
+                val (triggerMs, label) = parsed
+                val hhmm = alarmManager.scheduleAlarm(triggerMs, label)
+                val desc = if (label.isNotEmpty()) "$label (lúc $hhmm)" else "lúc $hhmm"
+                val rep = "Dạ em đã hẹn giờ báo thức $desc trên điện thoại cho chủ nhân rồi ạ! Đến giờ khi chủ nhân tắt thông báo, em sẽ hỏi chủ nhân đã dậy chưa nhé!"
+                recordTurn(raw, rep)
+                MipuStateBus.log("Mipu [Báo thức]: $rep")
+                voicePlayer.speakBlocking(rep)
+                return Pair(rep, false)
+            } else if (Regex("(đặt|hẹn|tạo)\\s+(?:giờ\\s+)?báo\\s+thức").containsMatchIn(low)) {
+                val rep = "Dạ chủ nhân muốn em hẹn báo thức lúc mấy giờ, hoặc sau bao nhiêu phút nữa ạ?"
+                recordTurn(raw, rep)
+                MipuStateBus.log("Mipu [Báo thức]: $rep")
+                voicePlayer.speakBlocking(rep)
+                return Pair(rep, false)
+            }
         }
 
         // 3. Real Android Flashlight (Realme C53 LED torch!)

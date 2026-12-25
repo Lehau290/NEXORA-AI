@@ -18,6 +18,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Mandatory on Android 10-15 (Realme C53 & Redmi Pad 2) to open apps directly from Background Service! -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Exact Alarm Clock & Wake Screen for Mipu Smart Wake-Up Alarm -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <!-- Discover & launch ALL installed Android apps (Zalo, TikTok, YouTube, Facebook, Games...) -->
     <uses-permission
@@ -52,6 +56,11 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <receiver
+            android:name=".MipuAlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <receiver
             android:name=".BootReceiver"

@@ -49,11 +49,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var batteryBtn: Button
     private lateinit var sensitiveBtn: Button
     private lateinit var unlimitedBtn: Button
+    private lateinit var alarmStatusTv: TextView
+    private lateinit var alarmDismissNotifBtn: Button
+    private lateinit var alarmStopAwakeBtn: Button
     private lateinit var appCountTv: TextView
     private lateinit var logTv: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var textInput: EditText
     private lateinit var appLauncher: MipuAppLauncher
+    private lateinit var alarmMgr: MipuAlarmManager
 
     private val stateListener: () -> Unit = {
         runOnUiThread { refreshUi() }
@@ -86,9 +90,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
 
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         appLauncher = MipuAppLauncher(this)
+        alarmMgr = MipuAlarmManager(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#080A12"))
@@ -294,6 +303,54 @@ class MainActivity : AppCompatActivity() {
         row2.addView(batteryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         row2.addView(autostartBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
+
+        // 5.2 Smart Wake-Up Alarm Control Card!
+        val alarmCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#181326", 16, "#4C1D95")
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        alarmStatusTv = TextView(this).apply {
+            text = "⏰ Báo thức thông minh: ${MipuStateBus.nextAlarmText}"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FDE68A"))
+            setPadding(0, 0, 0, dp(5))
+        }
+        alarmCard.addView(alarmStatusTv)
+        val alarmRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 3f
+        }
+        val testAlarmBtn = makeSmallBtn("⏰ Thử 10 giây") {
+            if (!hasMicPermission()) {
+                requestNeededPermissions()
+            } else {
+                ContextCompat.startForegroundService(
+                    this,
+                    Intent(this, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_TEST_ALARM_10S)
+                )
+                Toast.makeText(this, "⏰ Đã hẹn báo thức thử sau 10 giây! Đợi chuông reo rồi vuốt tắt thông báo nhé!", Toast.LENGTH_LONG).show()
+            }
+        }
+        alarmDismissNotifBtn = makeSmallBtn("🔕 Tắt thông báo") {
+            startService(Intent(this, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_ALARM_NOTIF_DISMISSED))
+        }
+        alarmStopAwakeBtn = makeSmallBtn("✅ Dậy rồi / Hủy") {
+            if (MipuStateBus.isAlarmActive) {
+                startService(Intent(this, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_ALARM_STOP_AWAKE))
+            } else {
+                startService(Intent(this, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_CANCEL_ALARM))
+                Toast.makeText(this, "Đã hủy lịch báo thức!", Toast.LENGTH_SHORT).show()
+            }
+        }
+        alarmRow.addView(testAlarmBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        alarmRow.addView(alarmDismissNotifBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        alarmRow.addView(alarmStopAwakeBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        alarmCard.addView(alarmRow)
+        root.addView(alarmCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(6)
         })
 
@@ -542,6 +599,19 @@ class MainActivity : AppCompatActivity() {
         val hasOverlay = try { Settings.canDrawOverlays(this) } catch (_: Exception) { false }
         overlayBtn.text = if (hasOverlay) "✅ Mở App ngầm: BẬT" else "🪟 Bật mở App ngầm"
         overlayBtn.background = if (hasOverlay) roundedBg("#064E3B", 13, "#10B981") else roundedBg("#78350F", 13, "#F59E0B")
+        if (MipuStateBus.isAlarmActive) {
+            alarmStatusTv.text = "🔔 ĐANG BÁO THỨC! Tắt thông báo để trả lời Mipu hoặc bấm Dậy rồi"
+            alarmStatusTv.setTextColor(Color.parseColor("#FDA4AF"))
+            alarmDismissNotifBtn.background = roundedBg("#92400E", 13, "#F59E0B")
+            alarmStopAwakeBtn.text = "✅ Tôi dậy rồi!"
+            alarmStopAwakeBtn.background = roundedBg("#065F46", 13, "#10B981")
+        } else {
+            alarmStatusTv.text = "⏰ Báo thức thông minh: ${MipuStateBus.nextAlarmText}"
+            alarmStatusTv.setTextColor(Color.parseColor("#FDE68A"))
+            alarmDismissNotifBtn.background = roundedBg("#161C2E", 13, "#2A3550")
+            alarmStopAwakeBtn.text = "🗑️ Hủy báo thức"
+            alarmStopAwakeBtn.background = roundedBg("#161C2E", 13, "#2A3550")
+        }
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)

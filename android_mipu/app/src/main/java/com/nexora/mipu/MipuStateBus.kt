@@ -15,6 +15,8 @@ object MipuStateBus {
     @Volatile var lastHeard: String = ""
     @Volatile var micLevel: Int = 0 // 0..100 live VU meter
     @Volatile var audioDeviceInfo: String = "🎙️ Micro máy • 🔊 Loa ngoài"
+    @Volatile var nextAlarmText: String = "Chưa đặt báo thức"
+    @Volatile var isAlarmActive: Boolean = false
 
     private val logs = ArrayList<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -69,7 +71,7 @@ object MipuStateBus {
     @Synchronized
     fun getLogsText(): String {
         return if (logs.isEmpty()) {
-            "🌸 Sẵn sàng tích hợp Micro & Loa chạy ngầm 24/7!\n• Bấm 🔊 Thử Loa hoặc 🎙️ Thử Micro để kiểm tra ngay.\n• Bấm BẬT MIPU CHẠY NGẦM 24/7 rồi gọi \"Hey Mipu\" kể cả khi tắt màn hình."
+            "🌸 Sẵn sàng chạy ngầm 24/7 trên điện thoại!\n• Nói \"Đặt báo thức 6 giờ 30\" hoặc \"Báo thức sau 1 phút\".\n• Khi tắt thông báo báo thức, Mipu sẽ hỏi \"Chủ nhân đã dậy chưa ạ?\"!"
         } else {
             logs.joinToString("\n")
         }

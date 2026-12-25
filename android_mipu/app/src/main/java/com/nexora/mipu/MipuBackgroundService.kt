@@ -16,8 +16,14 @@ import androidx.core.app.ServiceCompat
 import java.util.concurrent.LinkedBlockingQueue
 
 /**
- * True 24/7 Android Background Microphone & Speaker Foreground Service!
+ * True 24/7 Android Background Microphone, Speaker & Smart Wake-Up Alarm Foreground Service!
  * Stays alive across Home Screen, Zalo, TikTok, Facebook, Games, AND Screen Off (PARTIAL_WAKE_LOCK).
+ * Smart Alarm Flow:
+ * 1. Exact Alarm rings -> shows dismissible Alarm Notification.
+ * 2. When user dismisses notification -> Mipu asks "Chủ nhân đã dậy chưa ạ?"
+ * 3. If user replies "rồi / dậy rồi / dạy rồi / tắt báo thức" -> stops alarm & wishes a happy workday!
+ * 4. If user replies "chưa" (or stays silent) -> raises alarm volume to MAX 100% and keeps ringing
+ *    until user dismisses/stops alarm or says "tôi dậy rồi / dậy rồi"!
  */
 class MipuBackgroundService : Service() {
 
@@ -30,21 +36,47 @@ class MipuBackgroundService : Service() {
         const val ACTION_TEXT_QUERY = "com.nexora.mipu.ACTION_TEXT_QUERY"
         const val ACTION_TEST_SPEAKER = "com.nexora.mipu.ACTION_TEST_SPEAKER"
         const val ACTION_TEST_MIC = "com.nexora.mipu.ACTION_TEST_MIC"
+        const val ACTION_ALARM_TRIGGER = "com.nexora.mipu.ACTION_ALARM_TRIGGER"
+        const val ACTION_ALARM_NOTIF_DISMISSED = "com.nexora.mipu.ACTION_ALARM_NOTIF_DISMISSED"
+        const val ACTION_ALARM_STOP_AWAKE = "com.nexora.mipu.ACTION_ALARM_STOP_AWAKE"
+        const val ACTION_TEST_ALARM_10S = "com.nexora.mipu.ACTION_TEST_ALARM_10S"
+        const val ACTION_CANCEL_ALARM = "com.nexora.mipu.ACTION_CANCEL_ALARM"
         const val EXTRA_TEXT = "extra_text"
         const val PREFS_NAME = "mipu_prefs"
         const val KEY_AUTOSTART = "background_enabled"
         private const val CONV_IDLE_TIMEOUT_MS = 180_000L
+        private const val ALARM_ASK_TEXT = "Chủ nhân đã dậy chưa ạ?"
+        private const val ALARM_GOOD_DAY_TEXT = "Dạ em đã tắt báo thức rồi ạ! Chúc chủ nhân có một ngày làm việc thật vui vẻ và tràn đầy năng lượng nhé!"
+        private const val ALARM_ESCALATE_TEXT = "Chủ nhân chưa dậy hả? Vậy em tăng âm lượng báo thức lên hết cỡ để gọi chủ nhân dậy nhé! Khi nào dậy chủ nhân nhớ nói Tôi dậy rồi nha!"
+    }
+
+    private enum class AlarmMode {
+        IDLE,
+        RINGING_INITIAL,
+        ASKING_AWAKE,
+        ESCALATED_MAX
     }
 
     private lateinit var audioEngine: MipuAudioEngine
     private lateinit var voicePlayer: MipuVoicePlayer
     private lateinit var appLauncher: MipuAppLauncher
+    private lateinit var alarmManager: MipuAlarmManager
     private lateinit var brain: MipuBrain
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var workerThread: Thread? = null
     private val manualCommands = LinkedBlockingQueue<String>()
+    private val alarmEvents = LinkedBlockingQueue<String>()
     @Volatile private var running = false
+    @Volatile private var alarmMode: AlarmMode = AlarmMode.IDLE
+    @Volatile private var currentAlarmLabel: String = ""
+
+    private val awakeConfirmRegex = Regex(
+        "(?:tôi\\s+d[ậạ]y\\s+rồi|d[ậạ]y\\s+rồi|anh\\s+d[ậạ]y\\s+rồi|em\\s+d[ậạ]y\\s+rồi|chủ\\s+nhân\\s+d[ậạ]y\\s+rồi|" +
+        "đã\\s+d[ậạ]y|tắt\\s+báo\\s+thức|tắt\\s+đi|tắt\\s+hẳn|^\\s*rồi(?:\\s+(?:em|ơi|nhé|nha|ạ|nè))?\\s*$|dạ\\s+rồi|ừ\\s+rồi|ok\\s+rồi|được\\s+rồi|^\\s*(?:ừ|có|yes|ok)\\s*$)",
+        RegexOption.IGNORE_CASE
+    )
+    private val notAwakeNegativeRegex = Regex("(?:chưa|không|ngủ\\s+thêm|5\\s+phút|chút\\s+nữa|buồn\\s+ngủ)", RegexOption.IGNORE_CASE)
 
     override fun onCreate() {
         super.onCreate()
@@ -52,15 +84,66 @@ class MipuBackgroundService : Service() {
         audioEngine = MipuAudioEngine(this)
         voicePlayer = MipuVoicePlayer(this)
         appLauncher = MipuAppLauncher(this)
-        brain = MipuBrain(this, appLauncher, voicePlayer)
+        alarmManager = MipuAlarmManager(this)
+        brain = MipuBrain(this, appLauncher, voicePlayer, alarmManager)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 saveEnabledPref(false)
+                alarmMode = AlarmMode.IDLE
+                alarmManager.stopAlarmCompletely()
                 stopSelfClean()
                 return START_NOT_STICKY
+            }
+            ACTION_ALARM_TRIGGER -> {
+                currentAlarmLabel = intent.getStringExtra(MipuAlarmReceiver.EXTRA_LABEL) ?: ""
+                MipuStateBus.isAlarmActive = true
+                alarmEvents.clear()
+                alarmEvents.offer("TRIGGER")
+                audioEngine.requestStop()
+                voicePlayer.stopSpeaking()
+                if (!running) startForegroundAndLoop(skipStartupGreeting = true)
+                return START_STICKY
+            }
+            ACTION_ALARM_NOTIF_DISMISSED -> {
+                // User swiped away the phone alarm notification or tapped "Tắt thông báo"!
+                alarmManager.stopRingingOnly()
+                alarmEvents.offer("NOTIF_DISMISSED")
+                audioEngine.requestStop()
+                if (!running) startForegroundAndLoop(skipStartupGreeting = true)
+                return START_STICKY
+            }
+            ACTION_ALARM_STOP_AWAKE -> {
+                // User explicitly tapped "✅ Tôi dậy rồi (Tắt hẳn)" button!
+                alarmManager.stopRingingOnly()
+                alarmEvents.offer("STOP_AWAKE")
+                audioEngine.requestStop()
+                if (!running) {
+                    Thread {
+                        alarmManager.stopAlarmCompletely()
+                        MipuStateBus.log("⏰ Chủ nhân đã tắt báo thức!")
+                        voicePlayer.speakBlocking(ALARM_GOOD_DAY_TEXT)
+                    }.start()
+                    return START_NOT_STICKY
+                }
+                return START_STICKY
+            }
+            ACTION_TEST_ALARM_10S -> {
+                val triggerAt = System.currentTimeMillis() + 10_000L
+                val hhmm = alarmManager.scheduleAlarm(triggerAt, "Thử 10 giây")
+                MipuStateBus.log("⏰ Đã đặt báo thức thử sau 10 giây (lúc $hhmm)!")
+                if (!running) startForegroundAndLoop(skipStartupGreeting = true)
+                return START_STICKY
+            }
+            ACTION_CANCEL_ALARM -> {
+                alarmMode = AlarmMode.IDLE
+                alarmEvents.clear()
+                alarmManager.cancelScheduledAlarm()
+                alarmManager.stopAlarmCompletely()
+                MipuStateBus.log("⏰ Đã hủy và tắt báo thức!")
+                return if (running) START_STICKY else START_NOT_STICKY
             }
             ACTION_TEST_SPEAKER -> {
                 if (running) {
@@ -91,7 +174,7 @@ class MipuBackgroundService : Service() {
                 MipuStateBus.inConversation = true
                 manualCommands.offer("__WAKE_NOW__")
                 audioEngine.requestStop()
-                if (!running) startForegroundAndLoop()
+                if (!running) startForegroundAndLoop(skipStartupGreeting = false)
                 return START_STICKY
             }
             ACTION_TEXT_QUERY -> {
@@ -100,15 +183,168 @@ class MipuBackgroundService : Service() {
                     manualCommands.offer(txt)
                     audioEngine.requestStop()
                 }
-                if (!running) startForegroundAndLoop()
+                if (!running) startForegroundAndLoop(skipStartupGreeting = true)
                 return START_STICKY
             }
             else -> {
                 saveEnabledPref(true)
-                if (!running) startForegroundAndLoop()
+                if (!running) startForegroundAndLoop(skipStartupGreeting = false)
                 return START_STICKY
             }
         }
+    }
+
+    private fun isUserAwakeReply(alts: List<String>, requireExplicitWakeWord: Boolean = false): Boolean {
+        for (a in alts) {
+            val t = a.trim()
+            if (t.isEmpty()) continue
+            if (notAwakeNegativeRegex.containsMatchIn(t)) continue
+            if (requireExplicitWakeWord) {
+                if (Regex("(?:tôi\\s+d[ậạ]y\\s+rồi|d[ậạ]y\\s+rồi|đã\\s+d[ậạ]y|tắt\\s+báo\\s+thức|tắt\\s+hẳn)", RegexOption.IGNORE_CASE).containsMatchIn(t)) {
+                    return true
+                }
+            } else {
+                if (awakeConfirmRegex.containsMatchIn(t)) return true
+            }
+        }
+        return false
+    }
+
+    private fun wakeScreenBriefly() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            @Suppress("DEPRECATION")
+            val screenLock = pm.newWakeLock(
+                PowerManager.FULL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "MipuAI::AlarmScreenWake"
+            )
+            screenLock.acquire(15_000L)
+        } catch (_: Exception) {}
+    }
+
+    /** Handle the complete Smart Wake-Up Alarm lifecycle seamlessly! */
+    private fun runAlarmLoopStep() {
+        // 1. Drain latest alarm events first (instant response to notification swipe or stop button!)
+        val ev = alarmEvents.poll()
+        when (ev) {
+            "TRIGGER" -> {
+                wakeScreenBriefly()
+                MipuStateBus.isAlarmActive = true
+                alarmMode = AlarmMode.RINGING_INITIAL
+                MipuStateBus.updateStatus("⏰ ĐANG BÁO THỨC! Tắt thông báo để Mipu hỏi đã dậy chưa")
+                MipuStateBus.log("⏰ ĐẾN GIỜ BÁO THỨC MIPU! Vuốt tắt thông báo để trả lời Mipu nhé!")
+                alarmManager.showAlarmNotification(escalatedMax = false, label = currentAlarmLabel)
+                alarmManager.startRinging(maxVolume = false)
+                updateNotif("⏰ Đang báo thức! Vuốt tắt thông báo hoặc nói 'Tôi dậy rồi'")
+                return
+            }
+            "NOTIF_DISMISSED" -> {
+                if (alarmMode == AlarmMode.IDLE && !MipuStateBus.isAlarmActive) return
+                alarmMode = AlarmMode.ASKING_AWAKE
+                alarmManager.stopRingingOnly()
+                alarmManager.dismissAlarmNotification()
+                MipuStateBus.updateStatus("🌸 Chủ nhân đã dậy chưa ạ? (Mipu đang nghe...)")
+                MipuStateBus.log("🔕 Chủ nhân vừa tắt thông báo báo thức -> Mipu hỏi: \"$ALARM_ASK_TEXT\"")
+                voicePlayer.playChime(587.0, 784.0, 65)
+                voicePlayer.speakBlocking(ALARM_ASK_TEXT)
+                Thread.sleep(240)
+
+                // Listen for user's answer (up to 9s, ultra-sensitive for sleepy/quiet morning voice!)
+                audioEngine.resetStop()
+                val alts = audioEngine.listenOnce(
+                    waitTimeoutSec = 9.0f,
+                    maxPhraseSec = 5.0f,
+                    silenceStopSec = 0.72f,
+                    isStandby = false
+                )
+                // Check if user tapped Stop button while we were listening
+                if (alarmEvents.peek() == "STOP_AWAKE") return
+
+                if (alts.isNotEmpty()) {
+                    MipuStateBus.log("Chủ nhân trả lời báo thức: ${alts[0]}" + if (alts.size > 1) " (${alts.drop(1).take(2).joinToString(", ")})" else "")
+                } else {
+                    MipuStateBus.log("Chủ nhân chưa trả lời (im lặng) -> tăng âm lượng báo thức tối đa!")
+                }
+
+                if (isUserAwakeReply(alts, requireExplicitWakeWord = false)) {
+                    finishAlarmAwake()
+                } else {
+                    escalateAlarmToMaxVolume()
+                }
+                return
+            }
+            "STOP_AWAKE" -> {
+                finishAlarmAwake()
+                return
+            }
+        }
+
+        // 2. Ongoing ringing state (Initial 72% OR Escalated 100% MAX volume!)
+        if (alarmMode == AlarmMode.RINGING_INITIAL || alarmMode == AlarmMode.ESCALATED_MAX) {
+            val isMax = (alarmMode == AlarmMode.ESCALATED_MAX)
+            // Ring in 7-second bursts, checking every 140ms so dismissing notification responds INSTANTLY!
+            for (i in 0 until 50) {
+                if (!running || alarmEvents.isNotEmpty() || alarmMode == AlarmMode.IDLE) return
+                Thread.sleep(140)
+            }
+            if (!running || alarmEvents.isNotEmpty() || alarmMode == AlarmMode.IDLE) return
+
+            // Brief 4-second hands-free voice check: lets user shout "Tôi dậy rồi" / "Dậy rồi" / "Tắt báo thức"!
+            alarmManager.stopRingingOnly()
+            MipuStateBus.updateStatus(
+                if (isMax) "🔊 Mức MAX 100% — Nói \"Tôi dậy rồi\" hoặc \"Dậy rồi\" để tắt!"
+                else "⏰ Đang báo thức — Tắt thông báo hoặc nói \"Tôi dậy rồi\"!"
+            )
+            Thread.sleep(220)
+            audioEngine.resetStop()
+            val alts = audioEngine.listenOnce(
+                waitTimeoutSec = 4.2f,
+                maxPhraseSec = 4.0f,
+                silenceStopSec = 0.65f,
+                isStandby = false
+            )
+            if (alarmEvents.isNotEmpty() || alarmMode == AlarmMode.IDLE) return
+
+            if (alts.isNotEmpty()) {
+                MipuStateBus.log("Nghe trong lúc báo thức: ${alts[0]}")
+                if (isUserAwakeReply(alts, requireExplicitWakeWord = true)) {
+                    finishAlarmAwake()
+                    return
+                }
+                if (notAwakeNegativeRegex.containsMatchIn(alts[0]) && !isMax) {
+                    escalateAlarmToMaxVolume()
+                    return
+                }
+            }
+            // Still not awake -> keep ringing (at MAX 100% if escalated!)
+            alarmManager.startRinging(maxVolume = isMax)
+        }
+    }
+
+    private fun escalateAlarmToMaxVolume() {
+        alarmMode = AlarmMode.ESCALATED_MAX
+        MipuStateBus.isAlarmActive = true
+        MipuStateBus.updateStatus("🔊 CHƯA DẬY -> BÁO THỨC ÂM LƯỢNG TỐI ĐA 100%!")
+        MipuStateBus.log("🔊 Chủ nhân chưa dậy -> TĂNG ÂM LƯỢNG BÁO THỨC LÊN HẾT CỠ 100%!")
+        voicePlayer.speakBlocking(ALARM_ESCALATE_TEXT)
+        Thread.sleep(150)
+        alarmManager.showAlarmNotification(escalatedMax = true, label = currentAlarmLabel)
+        alarmManager.startRinging(maxVolume = true)
+        updateNotif("🔊 BÁO THỨC 100%! Nói 'Tôi dậy rồi' hoặc bấm Tắt báo thức")
+    }
+
+    private fun finishAlarmAwake() {
+        alarmMode = AlarmMode.IDLE
+        alarmEvents.clear()
+        alarmManager.stopAlarmCompletely()
+        MipuStateBus.isAlarmActive = false
+        MipuStateBus.inConversation = false
+        MipuStateBus.updateStatus("☀️ Chúc chủ nhân một ngày làm việc thật vui vẻ!")
+        MipuStateBus.log("✅ Đã tắt báo thức -> Mipu chúc: \"$ALARM_GOOD_DAY_TEXT\"")
+        voicePlayer.playChime(523.0, 880.0, 75)
+        voicePlayer.speakBlocking(ALARM_GOOD_DAY_TEXT)
+        updateNotif("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
+        Thread.sleep(260)
     }
 
     private fun runMicAndSpeakerHardwareTest() {
@@ -154,7 +390,7 @@ class MipuBackgroundService : Service() {
                 "Mipu AI Chạy Ngầm 24/7",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Giữ Micro & Loa Mipu luôn hoạt động khi thoát ứng dụng hoặc tắt màn hình"
+                description = "Giữ Micro, Loa & Báo thức thông minh Mipu hoạt động 24/7"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -176,7 +412,7 @@ class MipuBackgroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mipu_launcher)
-            .setContentTitle("🌸 Mipu AI — Micro & Loa 24/7")
+            .setContentTitle("🌸 Mipu AI — Micro, Loa & Báo thức 24/7")
             .setContentText(subtitle)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -193,7 +429,7 @@ class MipuBackgroundService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun startForegroundAndLoop() {
+    private fun startForegroundAndLoop(skipStartupGreeting: Boolean) {
         val notif = buildNotification("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
@@ -216,27 +452,47 @@ class MipuBackgroundService : Service() {
 
         running = true
         MipuStateBus.isRunning = true
-        MipuStateBus.updateStatus("Đang khởi động Micro & Loa Mipu 24/7...")
+        MipuStateBus.updateStatus("Đang khởi động Micro, Loa & Báo thức Mipu 24/7...")
 
-        workerThread = Thread({ mainLoop() }, "MipuBackgroundWorker").apply { start() }
+        workerThread = Thread({ mainLoop(skipStartupGreeting) }, "MipuBackgroundWorker").apply { start() }
     }
 
-    private fun mainLoop() {
-        MipuStateBus.log("=== MIPU ANDROID MICRO & LOA 24/7 ĐÃ BẬT ===")
+    private fun mainLoop(skipStartupGreeting: Boolean) {
+        MipuStateBus.log("=== MIPU ANDROID 24/7 (MICRO • LOA • BÁO THỨC THÔNG MINH) ĐÃ BẬT ===")
         voicePlayer.preloadCommonPhrasesAsync()
         Thread { appLauncher.refreshAppIndex(true) }.start()
+        alarmManager.syncNextAlarmDisplay()
+
+        // Pre-cache smart alarm spoken prompts in background so they play with 0ms delay!
+        Thread {
+            try {
+                voicePlayer.fetchTtsFile(ALARM_ASK_TEXT)
+                voicePlayer.fetchTtsFile(ALARM_GOOD_DAY_TEXT)
+                voicePlayer.fetchTtsFile(ALARM_ESCALATE_TEXT)
+            } catch (_: Exception) {}
+        }.start()
 
         audioEngine.resetStop()
-        audioEngine.calibrateNoise(0.8f)
-        voicePlayer.playChime(523.0, 784.0, 70)
-        voicePlayer.speakBlocking("Dạ, micro và loa của Mipu chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Mipu bất cứ lúc nào nhé!")
-        Thread.sleep(280)
+        if (!skipStartupGreeting) {
+            audioEngine.calibrateNoise(0.8f)
+            voicePlayer.playChime(523.0, 784.0, 70)
+            voicePlayer.speakBlocking("Dạ, trợ lý Mipu chạy ngầm trên điện thoại đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Mipu bất cứ lúc nào nhé!")
+            Thread.sleep(280)
+        } else {
+            audioEngine.calibrateNoise(0.4f)
+        }
 
         var convLastActivity = 0L
 
         while (running) {
             try {
-                // 0. Handle manual actions (Test Speaker, Test Mic, Wake Now, Text Query)
+                // PRIORITY 0: Smart Wake-Up Alarm State Machine takes highest priority!
+                if (alarmMode != AlarmMode.IDLE || alarmEvents.isNotEmpty()) {
+                    runAlarmLoopStep()
+                    continue
+                }
+
+                // PRIORITY 1: Manual UI actions (Test Speaker, Test Mic, Wake Now, Text Query)
                 val manual = manualCommands.poll()
                 if (manual != null) {
                     audioEngine.resetStop()
@@ -278,7 +534,7 @@ class MipuBackgroundService : Service() {
 
                 audioEngine.resetStop()
 
-                // 1. CONTINUOUS CONVERSATION MODE (3-minute window or Unlimited!)
+                // PRIORITY 2: CONTINUOUS CONVERSATION MODE (3-minute window or Unlimited!)
                 if (MipuStateBus.inConversation) {
                     val now = System.currentTimeMillis()
                     if (!MipuStateBus.alwaysChatMode && (now - convLastActivity) >= CONV_IDLE_TIMEOUT_MS) {
@@ -301,7 +557,7 @@ class MipuBackgroundService : Service() {
                         silenceStopSec = 0.80f,
                         isStandby = false
                     )
-                    if (alts.isEmpty()) continue
+                    if (alarmEvents.isNotEmpty() || alts.isEmpty()) continue
                     val heard = alts[0]
                     convLastActivity = System.currentTimeMillis()
                     MipuStateBus.lastHeard = heard
@@ -357,7 +613,7 @@ class MipuBackgroundService : Service() {
                     continue
                 }
 
-                // 2. SILENT STANDBY MODE (Zero beeps, works with screen OFF & across ALL apps!)
+                // PRIORITY 3: SILENT STANDBY MODE (Zero beeps, works with screen OFF & across ALL apps!)
                 MipuStateBus.updateStatus("🎙️ Đang chạy ngầm chờ \"Hey Mipu\" / \"Mipu ơi\"...")
                 val alts = audioEngine.listenOnce(
                     waitTimeoutSec = 15.0f,
@@ -365,7 +621,7 @@ class MipuBackgroundService : Service() {
                     silenceStopSec = 0.62f,
                     isStandby = true
                 )
-                if (alts.isEmpty()) continue
+                if (alarmEvents.isNotEmpty() || alts.isEmpty()) continue
                 val top = alts[0]
                 MipuStateBus.lastHeard = top
                 MipuStateBus.log("Nghe (chờ): $top" + if (alts.size > 1) " (${alts.drop(1).take(2).joinToString(", ")})" else "")
@@ -431,11 +687,14 @@ class MipuBackgroundService : Service() {
 
     private fun stopSelfClean() {
         running = false
+        alarmMode = AlarmMode.IDLE
         MipuStateBus.isRunning = false
+        MipuStateBus.isAlarmActive = false
         MipuStateBus.inConversation = false
         MipuStateBus.alwaysChatMode = false
         MipuStateBus.updateMicLevel(0)
         MipuStateBus.updateStatus("Mipu đang tạm dừng — bấm Bật để chạy ngầm 24/7")
+        alarmManager.stopAlarmCompletely()
         audioEngine.requestStop()
         voicePlayer.stopSpeaking()
         workerThread?.interrupt()
@@ -448,7 +707,10 @@ class MipuBackgroundService : Service() {
 
     override fun onDestroy() {
         running = false
+        alarmMode = AlarmMode.IDLE
         MipuStateBus.isRunning = false
+        MipuStateBus.isAlarmActive = false
+        alarmManager.stopRingingOnly()
         audioEngine.shutdown()
         voicePlayer.shutdown()
         workerThread?.interrupt()
