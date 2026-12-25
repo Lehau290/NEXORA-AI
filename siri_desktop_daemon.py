@@ -74,7 +74,7 @@ BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 
 _MIPU_TOKEN = (
     r"(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|"
-    r"mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|"
+    r"mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|"
     r"bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|"
     r"vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*p[uú]|mi[\s-]*phú|mỹ[\s-]*phú)"
 )
@@ -1032,4 +1032,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as fatal_err:
+        import traceback
+        log(f"FATAL DAEMON ERROR: {fatal_err}\n{traceback.format_exc()}")
