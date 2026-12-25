@@ -74,8 +74,9 @@ BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 
 _MIPU_TOKEN = (
     r"(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|"
+    r"midu|mi[\s-]*du|m[iíì][\s-]*d[uúù]|miku|mi[\s-]*ku|mitu|mi[\s-]*tu|minu|mi[\s-]*nu|misu|mi[\s-]*su|mivu|mi[\s-]*vu|"
     r"mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|"
-    r"bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|"
+    r"bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|bidu|bi[\s-]*du|"
     r"vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*p[uú]|mi[\s-]*phú|mỹ[\s-]*phú)"
 )
 _WAKE_PREFIX = r"(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)"
@@ -836,7 +837,7 @@ class ContinuousMicListener:
 
                     if not started:
                         pre_buffer.append(mono.copy())
-                        if len(pre_buffer) > 4:
+                        if len(pre_buffer) > 6:
                             pre_buffer.pop(0)
                         if rms > self.noise_floor:
                             started = True
@@ -871,6 +872,12 @@ class ContinuousMicListener:
             return [] if return_alternatives else ""
 
         pcm_float = np.concatenate(speech_blocks)
+        # Automatic Gain Control (AGC): boost quiet laptop mic voice so Google STT hears "Hey Mipu" crystal-clear!
+        peak = float(np.max(np.abs(pcm_float))) if pcm_float.size else 0.0
+        if peak > 0.004:
+            gain = min(14.0, 0.78 / peak)
+            if gain > 1.15:
+                pcm_float = pcm_float * gain
         pcm_bytes = np.clip(pcm_float * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
         audio_data = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
@@ -880,7 +887,7 @@ class ContinuousMicListener:
                 if isinstance(raw, dict) and raw.get("alternative"):
                     alts = [
                         (a.get("transcript") or "").strip()
-                        for a in raw["alternative"][:5]
+                        for a in raw["alternative"][:10]
                         if (a.get("transcript") or "").strip()
                     ]
                     return alts
@@ -973,8 +980,8 @@ def main():
                 continue
 
             # STANDBY MODE: Wait silently for "Hey Mipu" / "Mipu" OR direct media/volume commands
-            # Inspect top-5 Google STT alternatives so custom name "Mipu" triggers with near-100% accuracy!
-            alts = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.72, return_alternatives=True)
+            # Inspect top-10 Google STT alternatives with AGC-boosted mic audio for near-100% wake accuracy!
+            alts = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.82, return_alternatives=True)
             if not alts:
                 continue
             heard = alts[0]

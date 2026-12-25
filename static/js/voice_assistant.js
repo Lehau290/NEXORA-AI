@@ -37,15 +37,15 @@ const VoiceAssistant = {
   cachedGreetingBlob: null,
   cachedGreetingStyle: null,
 
-  // Flexible wake-word patterns covering "Hey Mipu", "Mipu", "Mipu ơi" + real Vietnamese STT acoustic matches (bibo, bi bo, hi vivo, mibo, mipo...)
+  // Flexible wake-word patterns covering "Hey Mipu", "Mipu", "Mipu ơi" + real Vietnamese STT acoustic matches (midu, bibo, bi bo, hi vivo, mibo, mipo, mi buồn...)
   wakeRegexList: [
-    /(?:^|[\s,.;!?])(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|miphu|mibu|mibo|bibo|bi[\s-]*bo|bibu|vivo|vi\s*vo|nexora|trợ\s*lý)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|miphu|midu|mi[\s-]*du|miku|mitu|mibu|mibo|mi[\s-]*buồn|bibo|bi[\s-]*bo|bibu|bidu|vivo|vi\s*vo|nexora|trợ\s*lý)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mi[\s-]*buồn|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|bidu|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i,
     /^\s*(?:vivo|vi\s*vo)\s*[,.:;!?]*\s*$/i
   ],
 
-  standaloneWakeRegex: /^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
+  standaloneWakeRegex: /^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
 
   // Hands-free direct video & volume voice commands allowed in standby even without saying "Hey Seri"
   directMediaControlRegex: /^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|(?:mở|xem|lướt|vào|bật)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|tik\s*tok|tích\s+tốc|tít\s+tốc|tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|tắt\s+nhạc|dừng\s+nhạc|(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi))*\s*[.!?]*\s*$/i,

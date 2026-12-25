@@ -341,7 +341,7 @@ const SiriSkills = {
     const p = text.toLowerCase();
 
     // === 0. STANDALONE WAKE CALL ("Hey Mipu", "Mipu", "Mipu ơi" + STT variants) ===
-    if (/^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i.test(text)) {
+    if (/^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mi[\s-]*buồn|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|bidu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i.test(text)) {
       return {
         handled: true,
         replyText: "Dạ, chủ nhân có yêu cầu gì ạ?"
