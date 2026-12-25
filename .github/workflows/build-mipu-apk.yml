@@ -1,0 +1,56 @@
+name: Build Mipu AI Android APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "android_mipu/**"
+      - ".github/workflows/build-mipu-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build signed Mipu-AI-Android.apk
+        working-directory: android_mipu
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk ../Mipu-AI-Android.apk
+          ls -lh ../Mipu-AI-Android.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mipu-AI-Android-APK
+          path: Mipu-AI-Android.apk
+
+      - name: Publish Mipu-AI-Android.apk to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="mipu-android-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Mipu-AI-Android.apk --clobber
+          else
+            gh release create "$TAG" Mipu-AI-Android.apk \
+              --title "Mipu AI Android (Chạy ngầm 24/7 — Realme C53 & Redmi Pad 2)" \
+              --notes "Ứng dụng Android gốc Mipu AI chạy ngầm 24/7 ngay cả khi thoát ứng dụng hoặc tắt màn hình. Hỗ trợ Realme C53 & Xiaomi Redmi Pad 2 9.7."
+          fi

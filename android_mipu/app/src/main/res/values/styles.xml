@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MipuAI" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#080A12</item>
+        <item name="android:statusBarColor">#080A12</item>
+        <item name="android:navigationBarColor">#080A12</item>
+        <item name="colorPrimary">#7C5CFC</item>
+        <item name="colorPrimaryDark">#080A12</item>
+        <item name="colorAccent">#22D3EE</item>
+    </style>
+</resources>
