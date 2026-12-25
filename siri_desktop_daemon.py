@@ -75,10 +75,10 @@ BLOCK_DURATION = 0.1  # 100ms chunks
 BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 
 _MIPU_TOKEN = (
-    r"(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|"
+    r"(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|"
+    r"meepo|meepoo|meebo|meep|mibo|mi[\s-]*bo|máy[\s-]*bo|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|"
     r"midu|mi[\s-]*du|m[iíì][\s-]*d[uúù]|miku|mi[\s-]*ku|mitu|mi[\s-]*tu|minu|mi[\s-]*nu|misu|mi[\s-]*su|mivu|mi[\s-]*vu|"
-    r"miu|mi[\s-]*u|mimi|mi[\s-]*mi|baby[\s-]*boo|mini[\s-]*world|"
-    r"mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|"
+    r"miu|mi[\s-]*u|mimi|mi[\s-]*mi|baby[\s-]*boo|mini[\s-]*world|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|"
     r"bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|bidu|bi[\s-]*du|"
     r"vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*p[uú]|mi[\s-]*phú|mỹ[\s-]*phú)"
 )
@@ -920,65 +920,54 @@ def handle_command(command: str, opener=None, media_ctrl=None, stream_speak: boo
         return "Dạ hiện em chưa kết nối được tới máy chủ AI, chủ nhân kiểm tra mạng giúp em nhé."
 
 
+_STT_EXECUTOR = ThreadPoolExecutor(max_workers=2)
+
+
 class ContinuousMicListener:
-    """Persistent gapless sounddevice VAD + DSP fan-noise filter + AGC listener for smooth 24/7 voice chat."""
+    """Clean, natural-voice sounddevice VAD + dual-language (vi-VN + en-US) standby STT for Mipu."""
 
     def __init__(self):
         self.recognizer = sr.Recognizer()
-        self.noise_floor = 0.011
-        self._stream = None
-        self._hp_prev = 0.0
-
-    def _highpass(self, samples: np.ndarray) -> np.ndarray:
-        """Remove DC offset & low-frequency laptop fan hum so voice is crisp for VAD & Google STT."""
-        if samples.size == 0:
-            return samples
-        centered = samples - float(np.mean(samples))
-        shifted = np.empty_like(centered)
-        shifted[0] = self._hp_prev
-        shifted[1:] = centered[:-1]
-        self._hp_prev = float(centered[-1])
-        return centered - 0.94 * shifted
+        self.noise_floor = 0.010
 
     def close_stream(self):
-        """Close mic cleanly while Mipu is speaking so speaker output never buffers into mic."""
-        if self._stream is not None:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
-
-    def _ensure_stream(self):
-        if self._stream is None or not self._stream.active:
-            self.close_stream()
-            self._stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE)
-            self._stream.start()
-        return self._stream
+        """No-op kept for interface compatibility (stream is cleanly opened/closed per utterance with zero stale buffer)."""
+        pass
 
     def calibrate_noise(self, seconds: float = 0.7):
-        """Percentile-based noise calibration (immune to random clicks/reverb spikes)."""
-        self.close_stream()
+        """Percentile-based ambient calibration on pure DC-centered mic audio (never spikes on clicks)."""
         try:
             frames = int(SAMPLE_RATE * seconds)
             rec = sd.rec(frames, samplerate=SAMPLE_RATE, channels=1, dtype="float32")
             sd.wait()
-            mono = self._highpass(rec[:, 0])
-            # Measure RMS in 100ms windows and take 30th percentile (quiet ambient floor)
+            mono = rec[:, 0]
+            mono = mono - float(np.mean(mono))
             n_win = max(1, len(mono) // BLOCK_SIZE)
             rms_list = [
                 float(np.sqrt(np.mean(np.square(mono[i * BLOCK_SIZE:(i + 1) * BLOCK_SIZE]))))
                 for i in range(n_win)
             ]
             ambient = float(np.percentile(rms_list, 30))
-            self.noise_floor = max(0.0075, min(0.024, ambient * 2.1))
+            self.noise_floor = max(0.0075, min(0.024, ambient * 2.0))
             log(f"Hiệu chuẩn micro xong (ngưỡng giọng nói = {self.noise_floor:.4f}).")
         except Exception as e:
             log(f"Không hiệu chuẩn được micro: {e}")
 
+    def _google_stt_alts(self, audio_data, lang: str, max_alts: int = 8) -> list[str]:
+        try:
+            raw = self.recognizer.recognize_google(audio_data, language=lang, show_all=True)
+            if isinstance(raw, dict) and raw.get("alternative"):
+                return [
+                    (a.get("transcript") or "").strip()
+                    for a in raw["alternative"][:max_alts]
+                    if (a.get("transcript") or "").strip()
+                ]
+        except Exception:
+            pass
+        return []
+
     def listen_once(self, wait_timeout: float = 12.0, max_phrase_sec: float = 7.5, silence_stop_sec: float = 0.85, return_alternatives: bool = False):
-        """Record one spoken utterance from persistent gapless stream with DSP cleanup + AGC."""
+        """Record one clean natural-voice utterance (no vowel-destroying filters) and transcribe."""
         speech_blocks = []
         pre_buffer = []
         started = False
@@ -987,37 +976,37 @@ class ContinuousMicListener:
         phrase_sec = 0.0
 
         try:
-            stream = self._ensure_stream()
-            while True:
-                data, _ = stream.read(BLOCK_SIZE)
-                mono = self._highpass(data[:, 0])
-                rms = float(np.sqrt(np.mean(np.square(mono))))
+            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE) as stream:
+                while True:
+                    data, _ = stream.read(BLOCK_SIZE)
+                    raw_mono = data[:, 0]
+                    mono = raw_mono - float(np.mean(raw_mono))
+                    rms = float(np.sqrt(np.mean(np.square(mono))))
 
-                if not started:
-                    pre_buffer.append(mono.copy())
-                    if len(pre_buffer) > 6:
-                        pre_buffer.pop(0)
-                    if rms > self.noise_floor:
-                        started = True
-                        speech_blocks.extend(pre_buffer)
-                        speech_blocks.append(mono.copy())
-                        phrase_sec = len(speech_blocks) * BLOCK_DURATION
+                    if not started:
+                        pre_buffer.append(raw_mono.copy())
+                        if len(pre_buffer) > 5:
+                            pre_buffer.pop(0)
+                        if rms > self.noise_floor:
+                            started = True
+                            speech_blocks.extend(pre_buffer)
+                            speech_blocks.append(raw_mono.copy())
+                            phrase_sec = len(speech_blocks) * BLOCK_DURATION
+                        else:
+                            elapsed_wait += BLOCK_DURATION
+                            if elapsed_wait >= wait_timeout:
+                                return [] if return_alternatives else ""
                     else:
-                        elapsed_wait += BLOCK_DURATION
-                        if elapsed_wait >= wait_timeout:
-                            return [] if return_alternatives else ""
-                else:
-                    speech_blocks.append(mono.copy())
-                    phrase_sec += BLOCK_DURATION
-                    if rms <= self.noise_floor * 0.88:
-                        silent_sec += BLOCK_DURATION
-                    else:
-                        silent_sec = 0.0
-                    if silent_sec >= silence_stop_sec or phrase_sec >= max_phrase_sec:
-                        break
+                        speech_blocks.append(raw_mono.copy())
+                        phrase_sec += BLOCK_DURATION
+                        if rms <= self.noise_floor * 0.88:
+                            silent_sec += BLOCK_DURATION
+                        else:
+                            silent_sec = 0.0
+                        if silent_sec >= silence_stop_sec or phrase_sec >= max_phrase_sec:
+                            break
         except Exception as audio_err:
             log(f"Audio stream reconnecting after device change/boot: {audio_err}")
-            self.close_stream()
             try:
                 sd._terminate()
                 time.sleep(0.4)
@@ -1030,29 +1019,35 @@ class ContinuousMicListener:
         if not speech_blocks or phrase_sec < 0.30:
             return [] if return_alternatives else ""
 
+        # Pure natural human voice (DC-centered only + gentle AGC cap 5x -> peak 0.65, zero formant distortion!)
         pcm_float = np.concatenate(speech_blocks)
-        # Smooth AGC (cap 8x -> peak 0.65) + 200ms clean silence padding so first/last syllables never clip!
+        pcm_float = pcm_float - float(np.mean(pcm_float))
         peak = float(np.max(np.abs(pcm_float))) if pcm_float.size else 0.0
-        if peak > 0.005:
-            gain = min(8.0, 0.65 / peak)
-            if gain > 1.1:
+        if peak > 0.008:
+            gain = min(5.0, 0.65 / peak)
+            if gain > 1.15:
                 pcm_float = pcm_float * gain
-        pad = np.zeros(int(SAMPLE_RATE * 0.2), dtype=np.float32)
+        pad = np.zeros(int(SAMPLE_RATE * 0.18), dtype=np.float32)
         pcm_padded = np.concatenate([pad, pcm_float, pad])
         pcm_bytes = np.clip(pcm_padded * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
         audio_data = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
         try:
             if return_alternatives:
-                raw = self.recognizer.recognize_google(audio_data, language="vi-VN", show_all=True)
-                if isinstance(raw, dict) and raw.get("alternative"):
-                    alts = [
-                        (a.get("transcript") or "").strip()
-                        for a in raw["alternative"][:10]
-                        if (a.get("transcript") or "").strip()
-                    ]
-                    return alts
-                return []
+                # Standby mode: run vi-VN + en-US IN PARALLEL!
+                # vi-VN catches Vietnamese commands ("tắt video", "TikTok"); en-US catches custom name "Mipu" / "Meepo" cleanly!
+                f_vi = _STT_EXECUTOR.submit(self._google_stt_alts, audio_data, "vi-VN", 8)
+                f_en = _STT_EXECUTOR.submit(self._google_stt_alts, audio_data, "en-US", 5) if phrase_sec <= 3.2 else None
+                vi_alts = f_vi.result(timeout=6.0)
+                en_alts = f_en.result(timeout=6.0) if f_en else []
+                merged = []
+                seen = set()
+                for item in vi_alts + en_alts:
+                    k = item.lower()
+                    if k not in seen:
+                        seen.add(k)
+                        merged.append(item)
+                return merged
             text = self.recognizer.recognize_google(audio_data, language="vi-VN")
             return (text or "").strip()
         except sr.UnknownValueError:
