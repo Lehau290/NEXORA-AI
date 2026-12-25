@@ -15,12 +15,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -358,20 +362,29 @@ class MainActivity : AppCompatActivity() {
             bottomMargin = dp(6)
         })
 
-        // 5.5 Quick Phone App Launcher Test Bar (shows total indexed Android apps!)
+        // 5.5 Quick Phone App Launcher Test Bar (shows 100% of installed Android apps + Searchable Full App List!)
         val quickAppsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg("#111626", 16, "#24304C")
             setPadding(dp(10), dp(7), dp(10), dp(8))
         }
+        val appHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         appCountTv = TextView(this).apply {
-            text = "📱 Đang quét tất cả ứng dụng trên máy..."
+            text = "📱 Đang quét toàn bộ ứng dụng trên máy..."
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#A78BFA"))
-            setPadding(0, 0, 0, dp(5))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        quickAppsBox.addView(appCountTv)
+        val allAppsBtn = makeSmallBtn("📋 Xem tất cả App") { showAllInstalledAppsDialog() }
+        appHeaderRow.addView(appCountTv)
+        appHeaderRow.addView(allAppsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        quickAppsBox.addView(appHeaderRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(5)
+        })
         val quickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 5f
@@ -391,12 +404,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(quickAppsBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
-        Thread {
-            val count = appLauncher.getIndexedCount()
-            runOnUiThread {
-                appCountTv.text = "📱 Đã nhận diện $count ứng dụng — nói \"Mở [tên app]\" bất cứ lúc nào!"
-            }
-        }.start()
+        refreshInstalledAppCount()
 
         // 6. Live Mipu Activity Log Box
         val logContainer = LinearLayout(this).apply {
@@ -509,6 +517,72 @@ class MainActivity : AppCompatActivity() {
             }
             ContextCompat.startForegroundService(this, Intent(this, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_START))
         }
+    }
+
+    private fun refreshInstalledAppCount() {
+        Thread {
+            val apps = appLauncher.getAllInstalledApps(force = true)
+            runOnUiThread {
+                appCountTv.text = "📱 Đã nhận diện ${apps.size} ứng dụng trên máy!"
+            }
+        }.start()
+    }
+
+    private fun showAllInstalledAppsDialog() {
+        val allApps = appLauncher.getAllInstalledApps(force = true)
+        var filtered = allApps.toMutableList()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+        val searchBox = EditText(this).apply {
+            hint = "Tìm trong ${allApps.size} ứng dụng (VD: Zalo, Bank, Game...)"
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val listView = ListView(this)
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, filtered.map { "${it.label}  (${it.packageName})" }.toMutableList())
+        listView.adapter = adapter
+
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val q = appLauncher.stripAccents(s?.toString() ?: "")
+                val qc = q.replace(" ", "")
+                filtered = if (q.isEmpty()) {
+                    allApps.toMutableList()
+                } else {
+                    allApps.filter {
+                        it.norm.contains(q) || it.compact.contains(qc) || it.packageName.lowercase().contains(qc)
+                    }.toMutableList()
+                }
+                adapter.clear()
+                adapter.addAll(filtered.map { "${it.label}  (${it.packageName})" })
+                adapter.notifyDataSetChanged()
+            }
+        })
+
+        container.addView(searchBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        })
+        container.addView(listView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)))
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("📱 Tất cả ${allApps.size} ứng dụng Mipu mở được")
+            .setView(container)
+            .setNegativeButton("Đóng", null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val picked = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            dialog.dismiss()
+            val res = appLauncher.launchInstalledDirectly(picked)
+            if (!res.opened) {
+                Toast.makeText(this, "Không mở được ${picked.label}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        dialog.show()
     }
 
     private fun showDirectKeyDialog() {

@@ -90,7 +90,7 @@ class MipuBrain(
         RegexOption.IGNORE_CASE
     )
     private val directOpenAppRegex = Regex(
-        "^\\s*(?:mở|bật|vào|chơi|lướt)\\s+(?:ứng\\s+dụng\\s+|app\\s+|game\\s+|phần\\s+mềm\\s+)?([a-zA-ZÀ-ỹ0-9.\\s]{2,28})\\s*[.!?]*\\s*$",
+        "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi|làm\\s+ơn)\\s+)*(?:mở|bật|vào|chơi|lướt|xem|chạy|khởi\\s+động)\\s+(?:ứng\\s+dụng\\s+|app\\s+|game\\s+|phần\\s+mềm\\s+|ngân\\s+hàng\\s+|ví\\s+)?(.{2,36})\\s*[.!?]*\\s*$",
         RegexOption.IGNORE_CASE
     )
     private val creatorRegex = Regex(
@@ -294,7 +294,21 @@ class MipuBrain(
             }
         }
 
-        // 7. Universal Android App Launcher ("Mở Zalo", "Vào TikTok", "Chơi Liên Quân", "Bật Camera", or standalone "Zalo" / "Facebook"!)
+        // 6.8 Download / Search App on CH Play ("tải ứng dụng ...", "cài app ...")
+        val dlM = Regex("^(?:tải|cài|tìm\\s+tải)\\s+(?:ứng\\s+dụng|app|game|trò\\s+chơi)\\s+(.+)$", RegexOption.IGNORE_CASE).find(norm)
+        if (dlM != null) {
+            val q = dlM.groupValues[1].trim()
+            if (q.isNotEmpty()) {
+                appLauncher.openPlayStoreSearch(q)
+                val rep = "Dạ em đã mở CH Play tìm ứng dụng $q cho chủ nhân tải về rồi ạ!"
+                recordTurn(raw, rep)
+                MipuStateBus.log("Mipu [CH Play]: $rep")
+                voicePlayer.speakBlocking(rep)
+                return Pair(rep, false)
+            }
+        }
+
+        // 7. Universal Android App Launcher ("Mở Zalo", "Vào TikTok", "Chơi Liên Quân", "Mở Vietcombank", "Bật Camera", or standalone "Zalo"!)
         val openM = Regex("^(?:mở|vào|bật|chạy|chơi|khởi\\s+chạy|khởi\\s+động|xem|lướt|open|launch)\\s+(.+)$", RegexOption.IGNORE_CASE).find(norm)
         val appCandidate = when {
             openM != null -> openM.groupValues[1].trim()
@@ -308,7 +322,7 @@ class MipuBrain(
                 val isMediaApp = openedName.equals("TikTok", true) || openedName.equals("YouTube", true)
                 val rep = when {
                     res.needsOverlayPermission ->
-                        "Dạ em đã gửi lệnh mở $openedName rồi ạ! Chủ nhân nhớ mở app Mipu bấm nút Cấp quyền mở App ngầm để lần sau em bật thẳng từ nền không bị Android chặn nhé!"
+                        "Dạ em đã gửi lệnh mở $openedName rồi ạ! Chủ nhân nhớ mở app Mipu bấm nút Mở App ngầm để lần sau em bật thẳng từ nền không bị Android chặn nhé!"
                     isMediaApp ->
                         "Dạ em đã mở $openedName cho chủ nhân xem rồi ạ!"
                     else ->
@@ -318,6 +332,13 @@ class MipuBrain(
                 MipuStateBus.log("Mipu [App]: $openedName" + if (res.needsOverlayPermission) " (cần bật quyền Hiển thị trên app khác!)" else " -> OK")
                 voicePlayer.speakBlocking(rep)
                 return Pair(rep, isMediaApp)
+            } else if (openM != null && Regex("(?:ứng\\s+dụng|app|game|phần\\s+mềm)", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+                val cleanName = appLauncher.cleanAppQuery(norm)
+                val rep = "Dạ em chưa thấy ứng dụng $cleanName được cài trên điện thoại ạ. Chủ nhân có muốn em mở CH Play để tìm tải $cleanName không ạ?"
+                recordTurn(raw, rep)
+                MipuStateBus.log("Mipu [App]: Không thấy $cleanName trên máy")
+                voicePlayer.speakBlocking(rep)
+                return Pair(rep, false)
             }
         }
 
