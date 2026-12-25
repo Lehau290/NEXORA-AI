@@ -30,4 +30,5 @@ Thumbs.db
 # Runtime logs & temporary outputs
 *.log
 outputs/
+.mipu_cache/
 

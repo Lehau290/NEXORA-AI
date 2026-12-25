@@ -10,6 +10,7 @@ import hashlib
 import io
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -44,8 +45,19 @@ from system_power import (
 )
 
 LOG_FILE = BASE_DIR / "siri_daemon.log"
-CACHE_DIR = Path(tempfile.gettempdir()) / "nexora_siri_audio"
+# Persist voice cache inside project folder so it survives Windows reboots & works immediately at startup
+CACHE_DIR = BASE_DIR / ".mipu_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+CLOUD_NEXORA_URL = "https://nexora-ai-sprb.onrender.com"
+
+
+def get_nexora_web_url(path: str = "") -> str:
+    """Use local Flask server if running; otherwise seamlessly open Cloud NEXORA AI (works even when local server is OFF!)."""
+    try:
+        with socket.create_connection(("127.0.0.1", 5000), timeout=0.15):
+            return f"http://localhost:5000{path}"
+    except Exception:
+        return f"{CLOUD_NEXORA_URL}{path}"
 GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
 CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
 CREATOR_QUERY_RE = re.compile(
@@ -208,8 +220,24 @@ def preload_greeting():
         except Exception as e:
             log(f"Chưa preload được câu chào: {e}")
 
-    # Pre-warm common control confirmations in background thread so voice actions respond instantaneously
+    # Pre-warm common control confirmations in background thread (with boot-time network retry)
     def _prewarm_common():
+        # Wait up to 45s on fresh Windows boot for Wi-Fi/Ethernet to come online
+        for _ in range(15):
+            try:
+                socket.create_connection(("translate.google.com", 443), timeout=2).close()
+                break
+            except Exception:
+                time.sleep(3)
+
+        if not (GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000):
+            try:
+                data = _synthesize_google_female_tts(GREETING_TEXT, tl="vi")
+                if data:
+                    GREETING_MP3.write_bytes(data)
+            except Exception:
+                pass
+
         common_phrases = [
             CREATOR_REPLY,
             "Dạ em đã tự động tắt và đóng video YouTube cho chủ nhân rồi ạ!",
@@ -649,7 +677,7 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
     )
     if media_trigger and not re.search(r"(tik\s*tok|tích\s+tốc|tít\s+tốc)", p):
         if re.search(r"(radio|đài|vov|rfi)", p):
-            open_fn("http://localhost:5000/#/siri")
+            open_fn(get_nexora_web_url("/#/siri"))
             return "Dạ em đã mở hệ thống phát Radio trực tuyến trên NEXORA AI cho chủ nhân rồi ạ!"
 
         if "karaoke" in p:
@@ -667,7 +695,7 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
                 return f"Dạ em đã mở phát trực tiếp video {title} trên YouTube cho chủ nhân xem rồi ạ!"
             return f"Dạ em đã mở tìm kiếm YouTube cho {title} rồi ạ!"
 
-        open_fn("http://localhost:5000/#/siri")
+        open_fn(get_nexora_web_url("/#/siri"))
         return "Dạ em đã mở trình phát nhạc trực tuyến NEXORA AI cho chủ nhân ạ!"
 
     # 5.6 Standalone "YouTube" or "YouTube <video/song>" (even without saying "mở")
@@ -702,7 +730,7 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
     # 6. Open Apps / Websites directly on Windows
     if re.match(r"^(mở|vào|bật|khởi chạy)\s+", p):
         apps = [
-            (["nexora", "web ai", "trang web"], "NEXORA AI", "http://localhost:5000", None),
+            (["nexora", "web ai", "trang web"], "NEXORA AI", get_nexora_web_url(""), None),
             (["youtube", "du túp", "yêu túp"], "YouTube", "https://www.youtube.com", "youtube_direct"),
             (["facebook", "fb"], "Facebook", "https://www.facebook.com", None),
             (["zalo"], "Zalo", "https://chat.zalo.me", None),
@@ -799,34 +827,45 @@ class ContinuousMicListener:
         elapsed_wait = 0.0
         phrase_sec = 0.0
 
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE) as stream:
-            while True:
-                data, _ = stream.read(BLOCK_SIZE)
-                mono = data[:, 0]
-                rms = float(np.sqrt(np.mean(np.square(mono))))
+        try:
+            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE) as stream:
+                while True:
+                    data, _ = stream.read(BLOCK_SIZE)
+                    mono = data[:, 0]
+                    rms = float(np.sqrt(np.mean(np.square(mono))))
 
-                if not started:
-                    pre_buffer.append(mono.copy())
-                    if len(pre_buffer) > 4:
-                        pre_buffer.pop(0)
-                    if rms > self.noise_floor:
-                        started = True
-                        speech_blocks.extend(pre_buffer)
+                    if not started:
+                        pre_buffer.append(mono.copy())
+                        if len(pre_buffer) > 4:
+                            pre_buffer.pop(0)
+                        if rms > self.noise_floor:
+                            started = True
+                            speech_blocks.extend(pre_buffer)
+                            speech_blocks.append(mono.copy())
+                            phrase_sec = len(speech_blocks) * BLOCK_DURATION
+                        else:
+                            elapsed_wait += BLOCK_DURATION
+                            if elapsed_wait >= wait_timeout:
+                                return [] if return_alternatives else ""
+                    else:
                         speech_blocks.append(mono.copy())
-                        phrase_sec = len(speech_blocks) * BLOCK_DURATION
-                    else:
-                        elapsed_wait += BLOCK_DURATION
-                        if elapsed_wait >= wait_timeout:
-                            return [] if return_alternatives else ""
-                else:
-                    speech_blocks.append(mono.copy())
-                    phrase_sec += BLOCK_DURATION
-                    if rms <= self.noise_floor * 0.85:
-                        silent_sec += BLOCK_DURATION
-                    else:
-                        silent_sec = 0.0
-                    if silent_sec >= silence_stop_sec or phrase_sec >= max_phrase_sec:
-                        break
+                        phrase_sec += BLOCK_DURATION
+                        if rms <= self.noise_floor * 0.85:
+                            silent_sec += BLOCK_DURATION
+                        else:
+                            silent_sec = 0.0
+                        if silent_sec >= silence_stop_sec or phrase_sec >= max_phrase_sec:
+                            break
+        except Exception as audio_err:
+            log(f"Audio stream reconnecting after device change/boot: {audio_err}")
+            try:
+                sd._terminate()
+                time.sleep(0.5)
+                sd._initialize()
+            except Exception:
+                pass
+            time.sleep(1.5)
+            return [] if return_alternatives else ""
 
         if not speech_blocks or phrase_sec < 0.35:
             return [] if return_alternatives else ""
@@ -857,13 +896,20 @@ class ContinuousMicListener:
 
 def main():
     _mutex = ensure_single_instance()
-    log("=== NEXORA MIPU BACKGROUND DAEMON ĐÃ KHỞI ĐỘNG ===")
+    log("=== NEXORA MIPU BACKGROUND DAEMON ĐÃ KHỞI ĐỘNG (CHẾ ĐỘ ĐỘC LẬP 24/7) ===")
     preload_greeting()
 
     listener = ContinuousMicListener()
+    # On fresh Windows boot, wait briefly until microphone device finishes initializing
+    for attempt in range(10):
+        try:
+            if sd.query_devices(kind="input"):
+                break
+        except Exception:
+            time.sleep(2.0)
     listener.calibrate_noise()
     play_chime(523, 784)
-    speak_female("Dạ, trợ lý Mipu chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Mipu hoặc Mipu để trò chuyện liên tục bất cứ lúc nào nhé!")
+    speak_female("Dạ, trợ lý Mipu chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Mipu hoặc Mipu bất cứ lúc nào nhé!")
 
     in_conversation = False
     conv_last_activity = 0.0

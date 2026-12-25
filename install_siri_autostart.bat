@@ -1,7 +1,10 @@
 @echo off
 set "STARTUP_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
-set "VBS_FILE=%STARTUP_DIR%\NEXORA_Siri_AutoStart.vbs"
+set "OLD_VBS=%STARTUP_DIR%\NEXORA_Siri_AutoStart.vbs"
+set "VBS_FILE=%STARTUP_DIR%\NEXORA_Mipu_AutoStart.vbs"
 set "APP_DIR=%~dp0"
+
+if exist "%OLD_VBS%" del /f /q "%OLD_VBS%"
 
 (
 echo Set WshShell = CreateObject^("WScript.Shell"^)
@@ -11,8 +14,8 @@ echo WshShell.Run """%APP_DIR%.venv\Scripts\pythonw.exe"" ""%APP_DIR%siri_deskto
 
 echo ==============================================================
 echo [OK] DA BAT TU DONG KHOI DONG MIPU CUNG WINDOWS!
-echo Tu gio moi khi ban bat may tinh len (ke ca chua mo trinh duyet),
-echo Mipu se tu dong chay ngam va nghe lenh "Hey Mipu" / "Mipu".
+echo Tu gio moi khi ban bat may tinh len (ke ca TAT SERVER & TAT TRINH DUYET),
+echo Mipu se tu dong chay ngam doc lap va nghe lenh "Hey Mipu" / "Mipu".
 echo ==============================================================
 echo File khoi dong: %VBS_FILE%
 echo.
