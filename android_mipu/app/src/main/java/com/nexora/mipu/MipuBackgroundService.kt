@@ -16,7 +16,7 @@ import androidx.core.app.ServiceCompat
 import java.util.concurrent.LinkedBlockingQueue
 
 /**
- * True 24/7 Android Background Microphone Foreground Service!
+ * True 24/7 Android Background Microphone & Speaker Foreground Service!
  * Stays alive across Home Screen, Zalo, TikTok, Facebook, Games, AND Screen Off (PARTIAL_WAKE_LOCK).
  */
 class MipuBackgroundService : Service() {
@@ -28,10 +28,12 @@ class MipuBackgroundService : Service() {
         const val ACTION_STOP = "com.nexora.mipu.ACTION_STOP"
         const val ACTION_WAKE_NOW = "com.nexora.mipu.ACTION_WAKE_NOW"
         const val ACTION_TEXT_QUERY = "com.nexora.mipu.ACTION_TEXT_QUERY"
+        const val ACTION_TEST_SPEAKER = "com.nexora.mipu.ACTION_TEST_SPEAKER"
+        const val ACTION_TEST_MIC = "com.nexora.mipu.ACTION_TEST_MIC"
         const val EXTRA_TEXT = "extra_text"
         const val PREFS_NAME = "mipu_prefs"
         const val KEY_AUTOSTART = "background_enabled"
-        private const val CONV_IDLE_TIMEOUT_MS = 180_000L // 3 minutes of silence before standby
+        private const val CONV_IDLE_TIMEOUT_MS = 180_000L
     }
 
     private lateinit var audioEngine: MipuAudioEngine
@@ -47,7 +49,7 @@ class MipuBackgroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        audioEngine = MipuAudioEngine()
+        audioEngine = MipuAudioEngine(this)
         voicePlayer = MipuVoicePlayer(this)
         appLauncher = MipuAppLauncher(this)
         brain = MipuBrain(this, appLauncher, voicePlayer)
@@ -59,6 +61,31 @@ class MipuBackgroundService : Service() {
                 saveEnabledPref(false)
                 stopSelfClean()
                 return START_NOT_STICKY
+            }
+            ACTION_TEST_SPEAKER -> {
+                if (running) {
+                    manualCommands.offer("__TEST_SPEAKER__")
+                    audioEngine.requestStop()
+                } else {
+                    Thread {
+                        audioEngine.refreshAudioDeviceSummary()
+                        MipuStateBus.log("🔊 Đang kiểm tra loa điện thoại...")
+                        voicePlayer.playChime(587.0, 880.0, 80)
+                        voicePlayer.speakBlocking("Alo chủ nhân ơi! Loa điện thoại của Mipu đã kết nối to và rõ ràng rồi ạ!")
+                        MipuStateBus.log("✅ Kiểm tra loa hoàn tất!")
+                    }.start()
+                }
+                return if (running) START_STICKY else START_NOT_STICKY
+            }
+            ACTION_TEST_MIC -> {
+                if (running) {
+                    manualCommands.offer("__TEST_MIC__")
+                    audioEngine.requestStop()
+                    return START_STICKY
+                } else {
+                    Thread { runMicAndSpeakerHardwareTest() }.start()
+                    return START_NOT_STICKY
+                }
             }
             ACTION_WAKE_NOW -> {
                 MipuStateBus.inConversation = true
@@ -84,6 +111,36 @@ class MipuBackgroundService : Service() {
         }
     }
 
+    private fun runMicAndSpeakerHardwareTest() {
+        audioEngine.refreshAudioDeviceSummary()
+        MipuStateBus.updateStatus("🎙️ Đang thu thử Micro 2.6 giây — hãy nói gì đó...")
+        MipuStateBus.log("🎙️ Bắt đầu thu thử Micro 2.6 giây (nói nhỏ cũng được)...")
+        voicePlayer.playChime(523.0, 659.0, 65)
+        Thread.sleep(220)
+        val (pcm, peakRms) = audioEngine.recordTestSample(2.6f)
+        MipuStateBus.log("🎙️ Đã thu xong (độ lớn đỉnh RMS=${"%.4f".format(peakRms)}). Đang phát lại ra loa & nhận diện...")
+        MipuStateBus.updateStatus("🔊 Đang phát lại giọng vừa thu ra loa...")
+        if (pcm.isNotEmpty()) {
+            voicePlayer.playRawPcm16Blocking(pcm)
+            val alts = audioEngine.transcribePcm(pcm, "vi-VN", 3)
+            if (alts.isNotEmpty()) {
+                val heard = alts[0]
+                MipuStateBus.log("✅ Micro + Loa OK! Mipu nghe rõ: \"$heard\"")
+                voicePlayer.speakBlocking("Micro và loa hoạt động rất tốt ạ! Em nghe rõ chủ nhân vừa nói: $heard")
+            } else {
+                MipuStateBus.log("⚠️ Micro có thu tiếng (RMS=${"%.4f".format(peakRms)}) nhưng chưa rõ lời — chủ nhân thử nói gần mic hơn một chút nhé!")
+                voicePlayer.speakBlocking("Micro và loa đã kết nối rồi ạ, chủ nhân thử nói lại gần mic hơn một chút nhé!")
+            }
+        } else {
+            MipuStateBus.log("❌ Không mở được Micro! Kiểm tra quyền Micro cho Mipu AI.")
+            voicePlayer.speakBlocking("Em chưa nhận được tín hiệu Micro, chủ nhân kiểm tra quyền Micro giúp em nhé!")
+        }
+        MipuStateBus.updateStatus(
+            if (running) "🎙️ Đang chạy ngầm chờ \"Hey Mipu\" / \"Mipu ơi\"..."
+            else "Mipu đang nghỉ — bấm Bật để chạy ngầm 24/7"
+        )
+    }
+
     private fun saveEnabledPref(enabled: Boolean) {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_AUTOSTART, enabled).apply()
@@ -97,7 +154,7 @@ class MipuBackgroundService : Service() {
                 "Mipu AI Chạy Ngầm 24/7",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Giữ Mipu luôn lắng nghe Hey Mipu khi thoát ứng dụng hoặc tắt màn hình"
+                description = "Giữ Micro & Loa Mipu luôn hoạt động khi thoát ứng dụng hoặc tắt màn hình"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -119,7 +176,7 @@ class MipuBackgroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mipu_launcher)
-            .setContentTitle("🌸 Mipu AI đang chạy ngầm 24/7")
+            .setContentTitle("🌸 Mipu AI — Micro & Loa 24/7")
             .setContentText(subtitle)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -149,7 +206,6 @@ class MipuBackgroundService : Service() {
             startForeground(NOTIF_ID, notif)
         }
 
-        // Acquire PARTIAL_WAKE_LOCK so CPU & AudioRecord keep listening when screen locks!
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MipuAI::BackgroundMicLock").apply {
@@ -160,46 +216,63 @@ class MipuBackgroundService : Service() {
 
         running = true
         MipuStateBus.isRunning = true
-        MipuStateBus.updateStatus("Đang khởi động Mipu chạy ngầm 24/7...")
+        MipuStateBus.updateStatus("Đang khởi động Micro & Loa Mipu 24/7...")
 
         workerThread = Thread({ mainLoop() }, "MipuBackgroundWorker").apply { start() }
     }
 
     private fun mainLoop() {
-        MipuStateBus.log("=== MIPU ANDROID CHẠY NGẦM 24/7 ĐÃ BẬT ===")
+        MipuStateBus.log("=== MIPU ANDROID MICRO & LOA 24/7 ĐÃ BẬT ===")
         voicePlayer.preloadCommonPhrasesAsync()
         Thread { appLauncher.refreshAppIndex(true) }.start()
 
         audioEngine.resetStop()
         audioEngine.calibrateNoise(0.8f)
         voicePlayer.playChime(523.0, 784.0, 70)
-        voicePlayer.speakBlocking("Dạ, trợ lý Mipu chạy ngầm trên điện thoại đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Mipu bất cứ lúc nào nhé!")
+        voicePlayer.speakBlocking("Dạ, micro và loa của Mipu chạy ngầm đã sẵn sàng rồi ạ. Chủ nhân chỉ cần gọi Hey Mipu bất cứ lúc nào nhé!")
+        Thread.sleep(280)
 
         var convLastActivity = 0L
 
         while (running) {
             try {
-                // 0. Handle any manual button tap or typed chat query immediately
+                // 0. Handle manual actions (Test Speaker, Test Mic, Wake Now, Text Query)
                 val manual = manualCommands.poll()
                 if (manual != null) {
                     audioEngine.resetStop()
-                    if (manual == "__WAKE_NOW__") {
-                        MipuStateBus.inConversation = true
-                        convLastActivity = System.currentTimeMillis()
-                        MipuStateBus.updateStatus("Đang trò chuyện liên tục với chủ nhân...")
-                        updateNotif("💬 Đang trò chuyện liên tục — cứ nói tự nhiên!")
-                        voicePlayer.playChime(523.0, 784.0, 65)
-                        voicePlayer.speakBlocking(MipuVoicePlayer.GREETING_TEXT)
-                        Thread.sleep(220)
-                        continue
-                    } else {
-                        MipuStateBus.log("Chủ nhân: $manual")
-                        MipuStateBus.updateStatus("Mipu đang trả lời...")
-                        val (_, pauseAfter) = brain.handleAndSpeak(manual)
-                        MipuStateBus.inConversation = !pauseAfter
-                        convLastActivity = System.currentTimeMillis()
-                        Thread.sleep(220)
-                        continue
+                    when (manual) {
+                        "__TEST_SPEAKER__" -> {
+                            MipuStateBus.log("🔊 Đang kiểm tra loa điện thoại...")
+                            voicePlayer.playChime(587.0, 880.0, 80)
+                            voicePlayer.speakBlocking("Alo chủ nhân ơi! Loa điện thoại của Mipu đã kết nối to và rõ ràng rồi ạ!")
+                            MipuStateBus.log("✅ Kiểm tra loa hoàn tất!")
+                            Thread.sleep(260)
+                            continue
+                        }
+                        "__TEST_MIC__" -> {
+                            runMicAndSpeakerHardwareTest()
+                            Thread.sleep(260)
+                            continue
+                        }
+                        "__WAKE_NOW__" -> {
+                            MipuStateBus.inConversation = true
+                            convLastActivity = System.currentTimeMillis()
+                            MipuStateBus.updateStatus("Đang trò chuyện liên tục với chủ nhân...")
+                            updateNotif("💬 Đang trò chuyện liên tục — cứ nói tự nhiên!")
+                            voicePlayer.playChime(523.0, 784.0, 65)
+                            voicePlayer.speakBlocking(MipuVoicePlayer.GREETING_TEXT)
+                            Thread.sleep(260)
+                            continue
+                        }
+                        else -> {
+                            MipuStateBus.log("Chủ nhân: $manual")
+                            MipuStateBus.updateStatus("Mipu đang trả lời...")
+                            val (_, pauseAfter) = brain.handleAndSpeak(manual)
+                            MipuStateBus.inConversation = !pauseAfter
+                            convLastActivity = System.currentTimeMillis()
+                            Thread.sleep(260)
+                            continue
+                        }
                     }
                 }
 
@@ -214,6 +287,7 @@ class MipuBackgroundService : Service() {
                         MipuStateBus.inConversation = false
                         MipuStateBus.updateStatus("Đang chạy ngầm chờ \"Hey Mipu\"...")
                         updateNotif("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
+                        Thread.sleep(220)
                         continue
                     }
 
@@ -238,7 +312,7 @@ class MipuBackgroundService : Service() {
                         voicePlayer.speakBlocking("Dạ em đã bật chế độ giao tiếp liên tục không giới hạn rồi ạ! Chủ nhân cứ nói chuyện thoải mái, khi nào nghỉ chỉ cần nói Tạm biệt nhé!")
                         convLastActivity = System.currentTimeMillis()
                         voicePlayer.playChime(587.0, 740.0, 55)
-                        Thread.sleep(220)
+                        Thread.sleep(260)
                         continue
                     }
                     if (brain.continuousOffRegex.containsMatchIn(heard)) {
@@ -246,7 +320,7 @@ class MipuBackgroundService : Service() {
                         voicePlayer.speakBlocking("Dạ em đã tắt chế độ không giới hạn, vẫn lắng nghe liên tục 3 phút sau mỗi câu nói ạ.")
                         convLastActivity = System.currentTimeMillis()
                         voicePlayer.playChime(587.0, 740.0, 55)
-                        Thread.sleep(220)
+                        Thread.sleep(260)
                         continue
                     }
                     if (brain.endChatRegex.containsMatchIn(heard)) {
@@ -255,13 +329,14 @@ class MipuBackgroundService : Service() {
                         MipuStateBus.inConversation = false
                         MipuStateBus.alwaysChatMode = false
                         updateNotif("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
+                        Thread.sleep(260)
                         continue
                     }
                     if (brain.isStandaloneWake(heard)) {
                         voicePlayer.playChime(523.0, 784.0, 65)
                         voicePlayer.speakBlocking(MipuVoicePlayer.GREETING_TEXT)
                         convLastActivity = System.currentTimeMillis()
-                        Thread.sleep(220)
+                        Thread.sleep(260)
                         continue
                     }
 
@@ -277,7 +352,7 @@ class MipuBackgroundService : Service() {
                     } else {
                         convLastActivity = System.currentTimeMillis()
                         voicePlayer.playChime(587.0, 740.0, 55)
-                        Thread.sleep(220)
+                        Thread.sleep(260)
                     }
                     continue
                 }
@@ -295,7 +370,6 @@ class MipuBackgroundService : Service() {
                 MipuStateBus.lastHeard = top
                 MipuStateBus.log("Nghe (chờ): $top" + if (alts.size > 1) " (${alts.drop(1).take(2).joinToString(", ")})" else "")
 
-                // Direct hands-free shortcuts ("Mở Zalo", "Bật đèn pin", "Tăng âm lượng", "Mở TikTok")
                 val directCmd = brain.matchDirectStandbyCommand(alts)
                 if (directCmd != null) {
                     MipuStateBus.log("[Lệnh nhanh]: $directCmd")
@@ -307,11 +381,10 @@ class MipuBackgroundService : Service() {
                         updateNotif("💬 Đang trò chuyện liên tục...")
                         voicePlayer.playChime(587.0, 740.0, 55)
                     }
-                    Thread.sleep(220)
+                    Thread.sleep(260)
                     continue
                 }
 
-                // Wake word check across ALL top vi-VN + en-US alternatives!
                 var woke = false
                 var inlineCmd = ""
                 for (a in alts) {
@@ -338,14 +411,14 @@ class MipuBackgroundService : Service() {
                     } else {
                         convLastActivity = System.currentTimeMillis()
                         voicePlayer.playChime(587.0, 740.0, 55)
-                        Thread.sleep(220)
+                        Thread.sleep(260)
                     }
                 } else {
                     MipuStateBus.log("[Đánh thức]: $top -> ${MipuVoicePlayer.GREETING_TEXT}")
                     voicePlayer.playChime(523.0, 784.0, 65)
                     voicePlayer.speakBlocking(MipuVoicePlayer.GREETING_TEXT)
                     convLastActivity = System.currentTimeMillis()
-                    Thread.sleep(220)
+                    Thread.sleep(260)
                 }
             } catch (_: InterruptedException) {
                 break
@@ -361,6 +434,7 @@ class MipuBackgroundService : Service() {
         MipuStateBus.isRunning = false
         MipuStateBus.inConversation = false
         MipuStateBus.alwaysChatMode = false
+        MipuStateBus.updateMicLevel(0)
         MipuStateBus.updateStatus("Mipu đang tạm dừng — bấm Bật để chạy ngầm 24/7")
         audioEngine.requestStop()
         voicePlayer.stopSpeaking()

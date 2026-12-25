@@ -1,12 +1,17 @@
 package com.nexora.mipu
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import org.json.JSONObject
 import java.io.BufferedReader
-import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -15,6 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sign
@@ -22,10 +28,13 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Silent, zero-beep raw AudioRecord VAD + Whisper-Sensitive Soft-Voice RMS AGC (up to 28x)
- * + Parallel vi-VN & en-US Speech Recognition. Works 24/7 in background & with screen OFF!
+ * Hardware-integrated Android Microphone Engine:
+ * - Native hardware AGC + NoiseSuppressor + AcousticEchoCanceler (when supported by phone chipset)
+ * - Live real-time VU Mic Level meter (0..100) for visual feedback
+ * - Whisper-sensitive adaptive VAD + Studio 28x Soft-Voice RMS AGC + Soft-Knee Limiter
+ * - Parallel vi-VN + en-US Google Speech v2 L16 STT (zero beeps, works with screen OFF!)
  */
-class MipuAudioEngine {
+class MipuAudioEngine(private val context: Context) {
 
     companion object {
         const val SAMPLE_RATE = 16000
@@ -38,8 +47,8 @@ class MipuAudioEngine {
     private val stopFlag = AtomicBoolean(false)
 
     @Volatile var ambientRms: Float = 0.0005f
-    @Volatile var standbyThreshold: Float = 0.0022f
-    @Volatile var convThreshold: Float = 0.0014f
+    @Volatile var standbyThreshold: Float = 0.0020f
+    @Volatile var convThreshold: Float = 0.0012f
 
     fun requestStop() {
         stopFlag.set(true)
@@ -49,14 +58,53 @@ class MipuAudioEngine {
         stopFlag.set(false)
     }
 
+    fun refreshAudioDeviceSummary(): String {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+
+            val micLabel = when {
+                inputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET } -> "Micro Bluetooth"
+                inputs.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_HEADSET } -> "Micro Tai nghe"
+                else -> "Micro điện thoại"
+            }
+            val spkLabel = when {
+                !MipuStateBus.forceSpeakerphone && outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET } -> "Loa Bluetooth"
+                !MipuStateBus.forceSpeakerphone && outputs.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_HEADSET } -> "Tai nghe dây"
+                else -> "Loa ngoài"
+            }
+            val summary = "🎙️ $micLabel • 🔊 $spkLabel"
+            MipuStateBus.audioDeviceInfo = summary
+            summary
+        } catch (_: Exception) {
+            "🎙️ Micro máy • 🔊 Loa ngoài"
+        }
+    }
+
     private fun recomputeThresholds() {
         val sensitiveBoost = if (MipuStateBus.ultraSensitive) 1.0f else 1.6f
-        standbyThreshold = (max(0.0016f, min(0.022f, ambientRms * 3.6f + 0.0008f)) * sensitiveBoost).coerceAtMost(0.030f)
-        convThreshold = (max(0.0010f, min(0.016f, ambientRms * 2.6f + 0.0005f)) * sensitiveBoost).coerceAtMost(0.022f)
+        standbyThreshold = (max(0.0015f, min(0.022f, ambientRms * 3.5f + 0.0007f)) * sensitiveBoost).coerceAtMost(0.030f)
+        convThreshold = (max(0.0009f, min(0.016f, ambientRms * 2.5f + 0.0004f)) * sensitiveBoost).coerceAtMost(0.022f)
+    }
+
+    private data class MicSession(
+        val record: AudioRecord,
+        val agc: AutomaticGainControl?,
+        val ns: NoiseSuppressor?,
+        val aec: AcousticEchoCanceler?
+    ) {
+        fun release() {
+            try { agc?.release() } catch (_: Exception) {}
+            try { ns?.release() } catch (_: Exception) {}
+            try { aec?.release() } catch (_: Exception) {}
+            try { record.stop() } catch (_: Exception) {}
+            try { record.release() } catch (_: Exception) {}
+        }
     }
 
     @SuppressLint("MissingPermission")
-    private fun createAudioRecord(): AudioRecord? {
+    private fun openMicSession(): MicSession? {
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -65,6 +113,7 @@ class MipuAudioEngine {
         val bufBytes = max(minBuf * 2, BLOCK_SAMPLES * 2 * 4)
         val sources = intArrayOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC
         )
         for (src in sources) {
@@ -77,12 +126,29 @@ class MipuAudioEngine {
                     bufBytes
                 )
                 if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                    return rec
+                    val sid = rec.audioSessionId
+                    val agc = try {
+                        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sid)?.apply { enabled = true } else null
+                    } catch (_: Exception) { null }
+                    val ns = try {
+                        if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sid)?.apply { enabled = true } else null
+                    } catch (_: Exception) { null }
+                    val aec = try {
+                        if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sid)?.apply { enabled = true } else null
+                    } catch (_: Exception) { null }
+                    return MicSession(rec, agc, ns, aec)
                 }
                 rec.release()
             } catch (_: Exception) {}
         }
         return null
+    }
+
+    private fun rmsToVuPercent(rms: Float): Int {
+        if (rms <= 0.0001f) return 0
+        // Logarithmic dB mapping (-68 dBFS -> 0%, -12 dBFS -> 100%) so even whispers clearly move the bar!
+        val db = (20.0 * ln(rms.toDouble()) / ln(10.0)).toFloat()
+        return (((db + 68f) / 56f) * 100f).toInt().coerceIn(0, 100)
     }
 
     private fun blockToCenteredFloatAndRms(shortBuf: ShortArray, count: Int): Pair<FloatArray, Float> {
@@ -105,18 +171,20 @@ class MipuAudioEngine {
     }
 
     fun calibrateNoise(durationSec: Float = 0.8f) {
-        val rec = createAudioRecord() ?: return
+        refreshAudioDeviceSummary()
+        val session = openMicSession() ?: return
         try {
-            rec.startRecording()
+            session.record.startRecording()
             val blocks = max(4, (durationSec / BLOCK_SEC).toInt())
             val buf = ShortArray(BLOCK_SAMPLES)
             val rmsList = ArrayList<Float>(blocks)
             for (i in 0 until blocks) {
                 if (stopFlag.get()) break
-                val n = rec.read(buf, 0, BLOCK_SAMPLES)
+                val n = session.record.read(buf, 0, BLOCK_SAMPLES)
                 if (n > 0) {
                     val (_, rms) = blockToCenteredFloatAndRms(buf, n)
                     rmsList.add(rms)
+                    MipuStateBus.updateMicLevel(rmsToVuPercent(rms))
                 }
             }
             if (rmsList.isNotEmpty()) {
@@ -124,16 +192,48 @@ class MipuAudioEngine {
                 val p30Idx = (rmsList.size * 0.30f).toInt().coerceIn(0, rmsList.lastIndex)
                 ambientRms = rmsList[p30Idx].coerceIn(0.0001f, 0.012f)
                 recomputeThresholds()
+                val fxInfo = buildList {
+                    if (session.agc != null) add("AGC")
+                    if (session.ns != null) add("NS")
+                    if (session.aec != null) add("AEC")
+                }.joinToString("+").ifEmpty { "SW-AGC" }
                 MipuStateBus.log(
-                    "Hiệu chuẩn micro siêu nhạy xong (nền=${"%.5f".format(ambientRms)}, chờ=${"%.4f".format(standbyThreshold)}, nói=${"%.4f".format(convThreshold)})"
+                    "Micro OK [$fxInfo] (nền=${"%.5f".format(ambientRms)}, chờ=${"%.4f".format(standbyThreshold)}, nói=${"%.4f".format(convThreshold)})"
                 )
             }
         } catch (e: Exception) {
             MipuStateBus.log("Lỗi hiệu chuẩn micro: ${e.message}")
         } finally {
-            try { rec.stop() } catch (_: Exception) {}
-            try { rec.release() } catch (_: Exception) {}
+            session.release()
+            MipuStateBus.updateMicLevel(0)
         }
+    }
+
+    /** Record 2.5 seconds of enhanced microphone audio for immediate Mic + Speaker self-test! */
+    fun recordTestSample(seconds: Float = 2.6f): Pair<ByteArray, Float> {
+        val session = openMicSession() ?: return Pair(ByteArray(0), 0f)
+        val blocks = ArrayList<FloatArray>()
+        var peakRms = 0f
+        try {
+            session.record.startRecording()
+            val totalBlocks = (seconds / BLOCK_SEC).toInt().coerceAtLeast(10)
+            val buf = ShortArray(BLOCK_SAMPLES)
+            for (i in 0 until totalBlocks) {
+                val n = session.record.read(buf, 0, BLOCK_SAMPLES)
+                if (n > 0) {
+                    val (floats, rms) = blockToCenteredFloatAndRms(buf, n)
+                    blocks.add(floats)
+                    if (rms > peakRms) peakRms = rms
+                    MipuStateBus.updateMicLevel(rmsToVuPercent(rms))
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            session.release()
+            MipuStateBus.updateMicLevel(0)
+        }
+        val pcm = enhanceSoftVoiceToPcm16(blocks, convThreshold * 0.65f)
+        return Pair(pcm, peakRms)
     }
 
     private fun enhanceSoftVoiceToPcm16(blocks: List<FloatArray>, releaseThr: Float): ByteArray {
@@ -151,7 +251,6 @@ class MipuAudioEngine {
         val mean = (sum / total).toFloat()
         for (i in pcm.indices) pcm[i] -= mean
 
-        // Compute 75th-percentile active-block RMS (ignores silence & keyboard/touch clicks!)
         val activeRms = ArrayList<Float>()
         val allRms = ArrayList<Float>()
         var idx = 0
@@ -189,7 +288,6 @@ class MipuAudioEngine {
             }
         }
 
-        // Add 180ms silence padding at both ends and encode as little-endian 16-bit PCM
         val padSamples = (SAMPLE_RATE * 0.18f).toInt()
         val outBytes = ByteArray((total + padSamples * 2) * 2)
         var bytePos = padSamples * 2
@@ -199,6 +297,10 @@ class MipuAudioEngine {
             outBytes[bytePos++] = ((s shr 8) and 0xFF).toByte()
         }
         return outBytes
+    }
+
+    fun transcribePcm(pcmBytes: ByteArray, lang: String = "vi-VN", maxAlts: Int = 6): List<String> {
+        return googleSttAlts(pcmBytes, lang, maxAlts)
     }
 
     private fun googleSttAlts(pcmBytes: ByteArray, lang: String, maxAlts: Int = 8): List<String> {
@@ -245,10 +347,6 @@ class MipuAudioEngine {
         }
     }
 
-    /**
-     * Record one utterance silently via raw AudioRecord and transcribe via Google STT.
-     * Returns list of ranked alternatives (empty if silence or stopped).
-     */
     fun listenOnce(
         waitTimeoutSec: Float = 12.0f,
         maxPhraseSec: Float = 9.0f,
@@ -256,7 +354,8 @@ class MipuAudioEngine {
         isStandby: Boolean = true
     ): List<String> {
         if (stopFlag.get()) return emptyList()
-        val rec = createAudioRecord() ?: run {
+        refreshAudioDeviceSummary()
+        val session = openMicSession() ?: run {
             Thread.sleep(800)
             return emptyList()
         }
@@ -274,15 +373,17 @@ class MipuAudioEngine {
         var releaseThr = triggerThr * 0.65f
 
         try {
-            rec.startRecording()
+            session.record.startRecording()
             val readBuf = ShortArray(BLOCK_SAMPLES)
             while (!stopFlag.get()) {
-                val n = rec.read(readBuf, 0, BLOCK_SAMPLES)
+                val n = session.record.read(readBuf, 0, BLOCK_SAMPLES)
                 if (n <= 0) {
                     Thread.sleep(30)
                     continue
                 }
                 val (floats, rms) = blockToCenteredFloatAndRms(readBuf, n)
+                MipuStateBus.updateMicLevel(rmsToVuPercent(rms))
+
                 if (!started) {
                     if (preBuffer.size >= 6) preBuffer.removeFirst()
                     preBuffer.addLast(floats)
@@ -292,7 +393,6 @@ class MipuAudioEngine {
                         speechBlocks.addAll(preBuffer)
                         phraseSec = speechBlocks.size * BLOCK_SEC
                     } else {
-                        // Gentle live ambient tracking
                         if (rms < triggerThr * 0.85f) {
                             ambientRms = (ambientRms * 0.96f + rms * 0.04f).coerceIn(0.0001f, 0.012f)
                             recomputeThresholds()
@@ -321,8 +421,8 @@ class MipuAudioEngine {
             Thread.sleep(600)
             return emptyList()
         } finally {
-            try { rec.stop() } catch (_: Exception) {}
-            try { rec.release() } catch (_: Exception) {}
+            session.release()
+            MipuStateBus.updateMicLevel(0)
         }
 
         if (stopFlag.get() || speechBlocks.isEmpty() || phraseSec < 0.25f || activeBlocks < 2) {
@@ -357,6 +457,7 @@ class MipuAudioEngine {
 
     fun shutdown() {
         stopFlag.set(true)
+        MipuStateBus.updateMicLevel(0)
         sttExecutor.shutdownNow()
     }
 }

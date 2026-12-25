@@ -289,12 +289,20 @@
         </div>
         <div id="status-line" class="status-line">Chạm vào Mipu để bắt đầu nói chuyện</div>
         <div id="live-heard" class="live-heard">Nói "Hey Mipu", "Mipu ơi" hoặc chạm quả cầu</div>
+        <div style="width:100%;max-width:280px;display:flex;align-items:center;gap:8px;">
+          <span style="font-size:11px;color:#67E8F9;font-weight:700;">🎙️</span>
+          <div style="flex:1;height:6px;background:rgba(30,41,59,0.9);border-radius:999px;overflow:hidden;">
+            <div id="web-mic-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#7C5CFC,#22D3EE);transition:width 0.08s linear;"></div>
+          </div>
+          <span id="web-mic-pct" style="font-size:10px;color:#94A3B8;min-width:34px;text-align:right;">0%</span>
+        </div>
         <div id="hint-line" class="hint-line">Hoạt động độc lập 24/7 — không cần bật server máy tính</div>
 
         <div class="controls-row">
           <button id="btn-wake" type="button" class="pill-btn" onclick="MipuMobile.toggleWakeMode()">🎙️ Hey Mipu: TẮT</button>
           <button id="btn-cont" type="button" class="pill-btn active" onclick="MipuMobile.toggleContinuous()">♾️ Liên tục: BẬT</button>
           <button id="btn-speak" type="button" class="pill-btn active" onclick="MipuMobile.toggleSpeak()">🔊 Giọng nữ: BẬT</button>
+          <button type="button" class="pill-btn" onclick="MipuMobile.testWebSpeaker()">📢 Thử Loa</button>
           <button id="btn-wakelock" type="button" class="pill-btn" onclick="MipuMobile.toggleWakeLock()">💡 Giữ màn hình</button>
         </div>
       </section>
@@ -365,6 +373,9 @@
       currentAudio: null,
       ttsCancelled: false,
       cachedGreetingBlob: null,
+      micStream: null,
+      micAnalyser: null,
+      micAnimId: null,
       history: [],
       deviceLabel: "điện thoại Android",
 
@@ -608,16 +619,95 @@
         }
       },
 
+      async startWebMicMeter() {
+        if (this.micStream || !navigator.mediaDevices?.getUserMedia) return;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { autoGainControl: true, noiseSuppression: true, echoCancellation: true }
+          });
+          this.micStream = stream;
+          this.unlockAudio();
+          const ctx = this.audioCtx;
+          if (!ctx) return;
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          this.micAnalyser = analyser;
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          const bar = document.getElementById("web-mic-bar");
+          const pctEl = document.getElementById("web-mic-pct");
+          const orb = document.getElementById("orb-core");
+          const tick = () => {
+            if (!this.micAnalyser) return;
+            this.micAnalyser.getByteFrequencyData(data);
+            let sum = 0;
+            for (let i = 0; i < data.length; i++) sum += data[i];
+            const avg = sum / data.length;
+            const pct = Math.min(100, Math.round((avg / 65) * 100));
+            if (bar) bar.style.width = `${pct}%`;
+            if (pctEl) pctEl.textContent = `${pct}%`;
+            if (orb && this.state === "listening") {
+              orb.style.transform = `scale(${(1 + Math.min(0.24, pct / 420)).toFixed(3)})`;
+            }
+            this.micAnimId = requestAnimationFrame(tick);
+          };
+          this.micAnimId = requestAnimationFrame(tick);
+        } catch {}
+      },
+
+      stopWebMicMeter() {
+        if (this.micAnimId) { cancelAnimationFrame(this.micAnimId); this.micAnimId = null; }
+        if (this.micStream) { this.micStream.getTracks().forEach(t => t.stop()); this.micStream = null; }
+        this.micAnalyser = null;
+        const bar = document.getElementById("web-mic-bar");
+        const pctEl = document.getElementById("web-mic-pct");
+        const orb = document.getElementById("orb-core");
+        if (bar) bar.style.width = "0%";
+        if (pctEl) pctEl.textContent = "0%";
+        if (orb) orb.style.transform = "";
+      },
+
+      speakBrowserFallback(text) {
+        return new Promise((resolve) => {
+          if (!("speechSynthesis" in window) || this.ttsCancelled) { resolve(); return; }
+          try {
+            const u = new SpeechSynthesisUtterance(text);
+            u.lang = "vi-VN";
+            u.pitch = 1.24;
+            u.rate = 1.06;
+            u.volume = 1.0;
+            u.onend = resolve;
+            u.onerror = resolve;
+            this.setState("speaking");
+            window.speechSynthesis.speak(u);
+          } catch { resolve(); }
+        });
+      },
+
+      async testWebSpeaker() {
+        this.unlockAudio();
+        this.playTone([587, 880], 0.12, 0.12);
+        await this.speakText("Alo chủ nhân ơi! Loa điện thoại của Mipu đã kết nối to và rõ ràng rồi ạ!");
+      },
+
       async speakText(text, onDone = null) {
         this.stopSpeaking();
         if (!this.autoSpeak || !text) { if (onDone) onDone(); return; }
         this.ttsCancelled = false;
+        let played = false;
         try {
           const blob = (text === this.WAKE_GREETING && this.cachedGreetingBlob)
             ? this.cachedGreetingBlob
             : await this.fetchTtsBlob(text);
-          await this.playAudioBlob(blob);
+          if (blob && blob.size > 400) {
+            await this.playAudioBlob(blob);
+            played = true;
+          }
         } catch {}
+        if (!played && !this.ttsCancelled) {
+          await this.speakBrowserFallback(text);
+        }
         if (!this.ttsCancelled && onDone) onDone();
       },
 
@@ -681,6 +771,7 @@
 
       stopRecognition() {
         this.clearTimers();
+        this.stopWebMicMeter();
         if (this.recognition) {
           this.ignoreNextEnd = true;
           try {
@@ -705,6 +796,7 @@
         this.activeTranscript = "";
         document.getElementById("live-heard").textContent = "Đang nghe chủ nhân nói...";
         this.setState("listening");
+        this.startWebMicMeter();
         this.startRec();
         // Generous 3-minute continuous listen timeout on Android!
         const waitMs = this.continuousMode ? 180000 : 15000;

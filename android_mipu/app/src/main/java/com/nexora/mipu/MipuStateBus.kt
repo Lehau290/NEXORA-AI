@@ -11,10 +11,14 @@ object MipuStateBus {
     @Volatile var inConversation: Boolean = false
     @Volatile var alwaysChatMode: Boolean = false
     @Volatile var ultraSensitive: Boolean = true
+    @Volatile var forceSpeakerphone: Boolean = true
     @Volatile var lastHeard: String = ""
+    @Volatile var micLevel: Int = 0 // 0..100 live VU meter
+    @Volatile var audioDeviceInfo: String = "🎙️ Micro máy • 🔊 Loa ngoài"
 
     private val logs = ArrayList<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val levelListeners = CopyOnWriteArrayList<(Int) -> Unit>()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     fun addListener(listener: () -> Unit) {
@@ -23,6 +27,22 @@ object MipuStateBus {
 
     fun removeListener(listener: () -> Unit) {
         listeners.remove(listener)
+    }
+
+    fun addLevelListener(listener: (Int) -> Unit) {
+        levelListeners.add(listener)
+    }
+
+    fun removeLevelListener(listener: (Int) -> Unit) {
+        levelListeners.remove(listener)
+    }
+
+    fun updateMicLevel(level: Int) {
+        val clamped = level.coerceIn(0, 100)
+        micLevel = clamped
+        for (l in levelListeners) {
+            try { l(clamped) } catch (_: Exception) {}
+        }
     }
 
     fun notifyChanged() {
@@ -49,7 +69,7 @@ object MipuStateBus {
     @Synchronized
     fun getLogsText(): String {
         return if (logs.isEmpty()) {
-            "🌸 Sẵn sàng chạy ngầm 24/7 trên điện thoại & máy tính bảng!\n• Bấm BẬT MIPU CHẠY NGẦM 24/7 ở trên.\n• Gọi \"Hey Mipu\" hoặc \"Mipu ơi\" kể cả khi đã thoát ra màn hình chính hoặc tắt màn hình."
+            "🌸 Sẵn sàng tích hợp Micro & Loa chạy ngầm 24/7!\n• Bấm 🔊 Thử Loa hoặc 🎙️ Thử Micro để kiểm tra ngay.\n• Bấm BẬT MIPU CHẠY NGẦM 24/7 rồi gọi \"Hey Mipu\" kể cả khi tắt màn hình."
         } else {
             logs.joinToString("\n")
         }
