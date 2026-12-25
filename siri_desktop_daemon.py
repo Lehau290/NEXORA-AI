@@ -79,14 +79,14 @@ _MIPU_TOKEN = (
     r"(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|mi[\s-]*pô|miphu|mi[\s-]*phu|"
     r"meepo|meepoo|meebo|meep|mibo|mi[\s-]*bo|máy[\s-]*bo|mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|"
     r"midu|mi[\s-]*du|m[iíì][\s-]*d[uúù]|miku|mi[\s-]*ku|mitu|mi[\s-]*tu|minu|mi[\s-]*nu|misu|mi[\s-]*su|mivu|mi[\s-]*vu|"
-    r"miu|mi[\s-]*u|mimi|mi[\s-]*mi|baby[\s-]*boo|mini[\s-]*world|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|"
+    r"miu|mi[\s-]*u|mimi|mi[\s-]*mi|baby[\s-]*boo|baby[\s-]*boy|mini[\s-]*world|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|"
     r"bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|b[íì][\s-]*bô|bị[\s-]*bù|bidu|bi[\s-]*du|"
     r"vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*p[uú]|mi[\s-]*phú|mỹ[\s-]*phú|m[ìỳ][\s-]*pù)"
 )
 _WAKE_PREFIX = r"(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)"
 
 WAKE_PATTERNS = [
-    re.compile(rf"(?:^|[\s,.;!?]){_WAKE_PREFIX}\s*(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
+    re.compile(rf"(?:^|[\s,.;!?]){_WAKE_PREFIX}\s*(?:{_MIPU_TOKEN}|nemo|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
     re.compile(rf"(?:^|[\s,.;!?])(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)", re.I),
     re.compile(rf"(?:^|[\s,.;!?]){_MIPU_TOKEN}(?:[\s,.:;!?]+|$)", re.I),
     re.compile(r"^\s*(?:vivo|vi\s*vo)(?:\s+(?:mở|bật|tắt|dừng|phát|xem|tìm|vào|chạy|cho|hãy|giúp|tăng|giảm|hôm\s+nay|mấy\s+giờ|thời\s+tiết|ngủ|sleep)\b.*|[\s,.:;!?]*$)", re.I),
@@ -360,6 +360,17 @@ def preload_greeting():
 
     threading.Thread(target=_prewarm_common, daemon=True).start()
 
+    # Keep Render Cloud warm every 9 minutes so phone Mipu responds in ~1s even when PC Flask server is OFF!
+    def _cloud_keepalive_loop():
+        while True:
+            try:
+                _SIRI_SESSION.get(f"{CLOUD_NEXORA_URL}/api/health", timeout=6)
+            except Exception:
+                pass
+            time.sleep(540)
+
+    threading.Thread(target=_cloud_keepalive_loop, daemon=True).start()
+
 
 def extract_wake_word(text: str):
     if not text:
@@ -525,6 +536,10 @@ DIRECT_MEDIA_CONTROL_RE = re.compile(
 
 DIRECT_OPEN_APP_RE = re.compile(
     r"^\s*(?:mở|bật)\s+(?:ứng\s+dụng\s+|phần\s+mềm\s+|app\s+)?([a-zA-ZÀ-ỹ0-9.\s]{2,28})\s*[.!?]*\s*$",
+    re.I,
+)
+DIRECT_PLAY_VIDEO_RE = re.compile(
+    r"^\s*(?:mở\s+bài|phát\s+bài|phát\s+video(?:\s+bài)?|mở\s+video(?:\s+bài)?|karaoke)\s+.{2,45}$",
     re.I,
 )
 
@@ -1365,8 +1380,8 @@ def main():
             heard = alts[0]
             log(f"[Nghe được]: {heard}" + (f" (khác: {', '.join(alts[1:3])})" if len(alts) > 1 else ""))
 
-            # Hands-free direct commands (tắt/dừng video, giảm/tăng âm lượng, TikTok, hủy tắt máy...)
-            direct_hit = next((a for a in alts if DIRECT_MEDIA_CONTROL_RE.match(a)), None)
+            # Hands-free direct commands (tắt/dừng video, giảm/tăng âm lượng, TikTok, hủy tắt máy, mở bài/video...)
+            direct_hit = next((a for a in alts if DIRECT_MEDIA_CONTROL_RE.match(a) or DIRECT_PLAY_VIDEO_RE.match(a)), None)
             if direct_hit:
                 log(f"[Lệnh nhanh không cần Hey Mipu]: {direct_hit}")
                 play_chime(659, 880, 50, 65)

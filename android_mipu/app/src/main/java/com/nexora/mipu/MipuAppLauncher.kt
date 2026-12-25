@@ -340,14 +340,46 @@ class MipuAppLauncher(private val context: Context) {
         return LaunchResult(false, "")
     }
 
-    /** Fetch top YouTube video from Cloud NEXORA API & open straight in YouTube Android app! */
+    /** Search YouTube DIRECTLY from the phone (ZERO NEXORA server required!) & open straight in YouTube Android app! */
     fun openYouTubeVideo(query: String, cloudBaseUrl: String): String {
         val cleanQ = query.trim()
+        // 1. Direct YouTube search straight from phone -> works 100% even if ALL NEXORA servers are OFF!
+        try {
+            val ytUrl = URL("https://www.youtube.com/results?search_query=${URLEncoder.encode(cleanQ, "UTF-8")}")
+            val conn = (ytUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 6500
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36")
+                setRequestProperty("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8")
+            }
+            if (conn.responseCode == 200) {
+                val html = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val m = Regex("\"videoRenderer\":\\{\"videoId\":\"([a-zA-Z0-9_-]{11})\"[\\s\\S]{0,600}?\"title\":\\{\"runs\":\\[\\{\"text\":\"([^\"]+)\"\\}").find(html)
+                val vid = m?.groupValues?.get(1) ?: Regex("\"videoId\":\"([a-zA-Z0-9_-]{11})\"").find(html)?.groupValues?.get(1)
+                if (!vid.isNullOrEmpty()) {
+                    val rawTitle = m?.groupValues?.get(2)?.replace("\\u0026", "&") ?: cleanQ
+                    val shortTitle = rawTitle.replace(Regex("\\s*[|\\[(\\u2013\\u2014-].*$"), "").trim().ifEmpty { rawTitle }.take(40)
+                    val watchUrl = "https://www.youtube.com/watch?v=$vid"
+                    val (ok, needOv) = startIntentSmart(Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)), "YouTube")
+                    if (ok) {
+                        conn.disconnect()
+                        return if (needOv) {
+                            "Dạ em đã tìm thấy video $shortTitle! Chủ nhân nhớ bật nút Quyền mở App ngầm trong Mipu AI để em tự bật YouTube từ nền nhé!"
+                        } else {
+                            "Dạ em đã mở phát trực tiếp video $shortTitle trên YouTube ngay ạ!"
+                        }
+                    }
+                }
+            }
+            conn.disconnect()
+        } catch (_: Exception) {}
+
+        // 2. Fallback to Cloud NEXORA YouTube API if direct HTML changed
         try {
             val u = URL("$cloudBaseUrl/api/siri/audio/youtube?q=${URLEncoder.encode(cleanQ, "UTF-8")}")
             val conn = (u.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 6000
+                connectTimeout = 4000
+                readTimeout = 5000
             }
             if (conn.responseCode == 200) {
                 val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
@@ -358,13 +390,10 @@ class MipuAppLauncher(private val context: Context) {
                     val rawTitle = top.optString("title", cleanQ)
                     val shortTitle = rawTitle.replace(Regex("\\s*[|\\[(\\u2013\\u2014-].*$"), "").trim().ifEmpty { rawTitle }.take(40)
                     if (watchUrl.isNotEmpty()) {
-                        val (ok, needOv) = startIntentSmart(Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)), "YouTube")
+                        val (ok, _) = startIntentSmart(Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)), "YouTube")
                         if (ok) {
-                            return if (needOv) {
-                                "Dạ em đã tìm thấy video $shortTitle! Chủ nhân nhớ bật nút Quyền mở App ngầm trong Mipu AI để em tự bật YouTube từ nền nhé!"
-                            } else {
-                                "Dạ em đã mở phát trực tiếp video $shortTitle trên YouTube ngay ạ!"
-                            }
+                            conn.disconnect()
+                            return "Dạ em đã mở phát trực tiếp video $shortTitle trên YouTube ngay ạ!"
                         }
                     }
                 }

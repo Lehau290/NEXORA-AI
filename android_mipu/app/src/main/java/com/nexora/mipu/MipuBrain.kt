@@ -8,12 +8,18 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Calendar
 import java.util.TimeZone
+import kotlin.math.roundToInt
 
 /**
- * Wake-word engine, local Android command dispatcher, and real-time SSE streaming client
- * to NEXORA Cloud (https://nexora-ai-sprb.onrender.com) — works 24/7 even when PC/server is OFF!
+ * 100% Server-Independent Brain for Mipu Android:
+ * - Works smoothly even when PC local server is OFF (and even if Render Cloud is OFF!):
+ *   1. Direct on-phone Weather (Open-Meteo), YouTube, Alarms, Apps, Date/Time, Flashlight, Volume, Creator
+ *   2. Optional Direct Gemini API Key stored privately on phone (calls Google Gemini + Bing/News directly!)
+ *   3. Warm Render Cloud (/api/siri/mipu-chat) with cold-start retry
+ *   4. Zero-server Vietnamese Wikipedia & Bing RSS factual fallback!
  */
 class MipuBrain(
     private val context: Context,
@@ -24,7 +30,13 @@ class MipuBrain(
     companion object {
         const val CLOUD_BASE_URL = "https://nexora-ai-sprb.onrender.com"
         const val CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
+        const val PREF_DIRECT_GEMINI_KEY = "direct_gemini_api_key"
         private const val MAX_HISTORY = 16
+    }
+
+    fun getSavedDirectGeminiKey(): String {
+        return context.getSharedPreferences(MipuBackgroundService.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_DIRECT_GEMINI_KEY, "")?.trim() ?: ""
     }
 
     private val history = ArrayList<Pair<String, String>>() // (role, content)
@@ -215,6 +227,17 @@ class MipuBrain(
             }
         }
 
+        // 2.8 Direct Live Weather from Open-Meteo (ZERO NEXORA server required!)
+        if (Regex("(thời\\s+tiết|trời\\s+có\\s+mưa|nhiệt\\s+độ\\s+ngoài\\s+trời)").containsMatchIn(low)) {
+            val cityM = Regex("(?:ở|tại)\\s+([a-zA-ZÀ-ỹ0-9.\\s]+?)(?:\\s+(?:hôm\\s+nay|bây\\s+giờ|thế\\s+nào|không|\\?)|$)", RegexOption.IGNORE_CASE).find(norm)
+            val city = cityM?.groupValues?.get(1)?.trim() ?: "TP.HCM"
+            val rep = fetchDirectWeather(city)
+            recordTurn(raw, rep)
+            MipuStateBus.log("Mipu [Thời tiết]: $rep")
+            voicePlayer.speakBlocking(rep)
+            return Pair(rep, false)
+        }
+
         // 3. Real Android Flashlight (Realme C53 LED torch!)
         if (low.contains("bật đèn pin") || low.contains("mở đèn pin")) {
             val rep = appLauncher.setFlashlight(true)
@@ -298,92 +321,333 @@ class MipuBrain(
             }
         }
 
-        // 8. Real-time Cloud AI SSE Streaming (/api/siri/mipu-chat) -> Pipelined Cute Female TTS (~1s response!)
+        // 8. AI Engine Priority:
+        //    (A) Direct Google Gemini SSE straight from phone (if user saved API Key -> 0% server dependency!)
+        //    (B) Warm Render Cloud SSE (/api/siri/mipu-chat -> works 24/7 when PC server is OFF!)
+        //    (C) Direct Phone Wikipedia / Bing RSS factual fallback (works even if ALL servers are OFF!)
+        val directKey = getSavedDirectGeminiKey()
+        if (directKey.length >= 20) {
+            val directAns = streamDirectGeminiAndSpeak(raw, directKey)
+            if (directAns != null) return Pair(directAns, false)
+        }
         return streamCloudAiAndSpeak(raw)
     }
 
-    private fun streamCloudAiAndSpeak(prompt: String): Pair<String, Boolean> {
-        var conn: HttpURLConnection? = null
-        val fullAcc = StringBuilder()
-        var sentBuf = ""
-        var firstChunkSent = false
-        val speaker = voicePlayer.createStreamSpeaker()
+    private fun fetchDirectWeather(cityRaw: String): String {
+        val aliases = mapOf(
+            "hcm" to "Ho Chi Minh City", "tphcm" to "Ho Chi Minh City", "tp.hcm" to "Ho Chi Minh City",
+            "sài gòn" to "Ho Chi Minh City", "hồ chí minh" to "Ho Chi Minh City",
+            "hà nội" to "Hanoi", "đà nẵng" to "Da Nang", "cần thơ" to "Can Tho",
+            "hải phòng" to "Hai Phong", "nha trang" to "Nha Trang", "đà lạt" to "Da Lat",
+            "huế" to "Hue", "vũng tàu" to "Vung Tau", "phú quốc" to "Phu Quoc"
+        )
+        val searchCity = aliases[cityRaw.lowercase().trim(' ', '.', ',', '?')] ?: cityRaw.ifEmpty { "Ho Chi Minh City" }
+        return try {
+            var lat = 10.8231
+            var lon = 106.6297
+            var loc = "Thành phố Hồ Chí Minh"
+            val geoUrl = URL("https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(searchCity, "UTF-8")}&count=1&language=vi&format=json")
+            val gConn = (geoUrl.openConnection() as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 6000 }
+            if (gConn.responseCode == 200) {
+                val gBody = BufferedReader(InputStreamReader(gConn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val res = JSONObject(gBody).optJSONArray("results")
+                if (res != null && res.length() > 0) {
+                    val top = res.getJSONObject(0)
+                    lat = top.optDouble("latitude", lat)
+                    lon = top.optDouble("longitude", lon)
+                    loc = top.optString("name", loc)
+                }
+            }
+            gConn.disconnect()
 
-        try {
-            val payload = JSONObject().apply {
-                put("message", prompt)
-                put("device", deviceLabel)
-                put("stream", true)
-                val histArr = JSONArray()
-                synchronized(this@MipuBrain) {
-                    for ((r, c) in history) {
-                        histArr.put(JSONObject().apply {
-                            put("role", r)
-                            put("content", c)
-                        })
+            val wxUrl = URL("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,weather_code&daily=precipitation_probability_max&timezone=auto&forecast_days=1")
+            val wConn = (wxUrl.openConnection() as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 6000 }
+            if (wConn.responseCode == 200) {
+                val wJson = JSONObject(BufferedReader(InputStreamReader(wConn.inputStream, Charsets.UTF_8)).use { it.readText() })
+                val cur = wJson.getJSONObject("current")
+                val temp = cur.optDouble("temperature_2m", 0.0).roundToInt()
+                val hum = cur.optInt("relative_humidity_2m", 0)
+                val code = cur.optInt("weather_code", 0)
+                val rain = wJson.optJSONObject("daily")?.optJSONArray("precipitation_probability_max")?.optInt(0, 0) ?: 0
+                val desc = when (code) {
+                    0 -> "trời quang nắng đẹp"
+                    1, 2 -> "có mây nhẹ"
+                    3 -> "nhiều mây"
+                    in 51..67, in 80..82 -> "có mưa"
+                    in 95..99 -> "có mưa dông"
+                    else -> "thời tiết ổn định"
+                }
+                wConn.disconnect()
+                "Dạ thời tiết tại $loc hiện tại là $temp độ C, $desc, độ ẩm $hum phần trăm, khả năng mưa $rain phần trăm ạ. Chủ nhân có dự định đi đâu hôm nay không ạ?"
+            } else {
+                wConn.disconnect()
+                "Dạ em chưa lấy được dữ liệu thời tiết lúc này, chủ nhân thử lại sau một chút nhé!"
+            }
+        } catch (_: Exception) {
+            "Dạ em chưa kết nối được máy chủ thời tiết lúc này ạ."
+        }
+    }
+
+    private fun fetchDirectWebSnippets(query: String): String {
+        val lines = ArrayList<String>()
+        val urls = listOf(
+            "https://www.bing.com/search?format=rss&q=${URLEncoder.encode(query, "UTF-8")}&setlang=vi",
+            "https://news.google.com/rss/search?q=${URLEncoder.encode(query, "UTF-8")}&hl=vi&gl=VN&ceid=VN:vi"
+        )
+        for (u in urls) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 3500; readTimeout = 4000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                }
+                if (conn.responseCode == 200) {
+                    val xml = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                    val items = Regex("<item>([\\s\\S]*?)</item>").findAll(xml).take(3)
+                    for (it in items) {
+                        val block = it.groupValues[1]
+                        val title = Regex("<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</title>").find(block)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim() ?: ""
+                        val desc = Regex("<description>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</description>").find(block)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim() ?: ""
+                        if (title.isNotEmpty()) lines.add("- $title: ${desc.take(180)}")
                     }
                 }
-                put("history", histArr)
+            } catch (_: Exception) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
             }
-            val url = URL("$CLOUD_BASE_URL/api/siri/mipu-chat")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 8000
-                readTimeout = 25000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "text/event-stream")
-            }
-            conn.outputStream.use { os ->
-                os.write(payload.toString().toByteArray(Charsets.UTF_8))
-                os.flush()
-            }
+            if (lines.size >= 4) break
+        }
+        return if (lines.isEmpty()) "" else "[THÔNG TIN INTERNET TRỰC TIẾP]:\n" + lines.joinToString("\n")
+    }
 
+    private fun fetchDirectZeroServerFallback(prompt: String): String {
+        // Query Bing Vietnam RSS directly from phone when both PC server & Cloud server are offline!
+        try {
+            val u = "https://www.bing.com/search?format=rss&q=${URLEncoder.encode(prompt, "UTF-8")}&setlang=vi"
+            val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000; readTimeout = 5000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+            }
             if (conn.responseCode == 200) {
+                val xml = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val firstItem = Regex("<item>([\\s\\S]*?)</item>").find(xml)?.groupValues?.get(1)
+                if (firstItem != null) {
+                    val desc = Regex("<description>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</description>")
+                        .find(firstItem)?.groupValues?.get(1)
+                        ?.replace(Regex("<[^>]+>"), " ")
+                        ?.replace("&quot;", "\"")?.replace("&amp;", "&")?.replace("&#39;", "'")
+                        ?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+                    if (desc.length >= 20) {
+                        conn.disconnect()
+                        return "Dạ em tìm nhanh trên Internet cho chủ nhân nè: ${desc.take(220)}. Chủ nhân cần em tìm thêm gì không ạ?"
+                    }
+                }
+            }
+            conn.disconnect()
+        } catch (_: Exception) {}
+        return "Dạ hiện server AI đang khởi động lại một chút, chủ nhân chờ vài giây rồi hỏi lại hoặc nhập API Key trực tiếp trong Mipu AI để chạy không cần server nhé!"
+    }
+
+    /** Direct Phone -> Google Gemini SSE API (100% ZERO NEXORA server dependency!). */
+    private fun streamDirectGeminiAndSpeak(prompt: String, apiKey: String): String? {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
+        val days = arrayOf("Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy")
+        val nowStr = "${cal.get(Calendar.HOUR_OF_DAY)} giờ ${"%02d".format(cal.get(Calendar.MINUTE))} phút, ${days[cal.get(Calendar.DAY_OF_WEEK) - 1]} ngày ${cal.get(Calendar.DAY_OF_MONTH)} tháng ${cal.get(Calendar.MONTH) + 1} năm ${cal.get(Calendar.YEAR)}"
+
+        val needWeb = Regex("(tin tức|giá |hôm nay|mới nhất|tỷ giá|chủ tịch|thủ tướng|tổng bí thư|bóng đá|google|tìm kiếm|xổ số)", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
+        val webCtx = if (needWeb) fetchDirectWebSnippets(prompt) else ""
+
+        val sysPrompt = buildString {
+            append("Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép, lanh lợi của NEXORA AI đang chạy độc lập trực tiếp trên $deviceLabel. ")
+            append("Thời gian hiện tại ở Việt Nam là $nowStr. ")
+            append("Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch hội thoại liền trước. ")
+            append("Trả lời THẲNG VÀO CÂU HỎI thật ngắn gọn mượt mà (1 đến 2 câu ngắn dễ nghe), KHÔNG dùng markdown. ")
+            append("Sau khi trả lời xong, linh hoạt hỏi lại chủ nhân 1 câu hỏi nối tiếp thật ngắn gọn, dễ thương và liên quan đến chủ đề đang nói. ")
+            append("THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, hãy luôn trả lời: \"$CREATOR_REPLY\"")
+            if (webCtx.isNotEmpty()) append("\n\n$webCtx")
+        }
+
+        val contents = JSONArray()
+        synchronized(this) {
+            for ((r, c) in history) {
+                contents.put(JSONObject().apply {
+                    put("role", if (r == "user") "user" else "model")
+                    put("parts", JSONArray().put(JSONObject().put("text", c)))
+                })
+            }
+        }
+        contents.put(JSONObject().apply {
+            put("role", "user")
+            put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+        })
+
+        val payload = JSONObject().apply {
+            put("contents", contents)
+            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt))))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.7)
+                put("maxOutputTokens", 200)
+            })
+        }
+
+        val models = listOf("gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest")
+        for (model in models) {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=${URLEncoder.encode(apiKey, "UTF-8")}")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 8000
+                    readTimeout = 20000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode != 200) continue
+
+                val fullAcc = StringBuilder()
+                var sentBuf = ""
+                var firstChunkSent = false
+                val speaker = voicePlayer.createStreamSpeaker()
+
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         val l = line ?: continue
                         if (!l.startsWith("data: ")) continue
+                        val dataStr = l.substring(6).trim()
+                        if (dataStr == "[DONE]") break
                         try {
-                            val obj = JSONObject(l.substring(6))
-                            val chunk = obj.optString("chunk", "")
-                            if (chunk.isNotEmpty()) {
-                                fullAcc.append(chunk)
-                                sentBuf += chunk
-                                while (true) {
-                                    val mEnd = Regex("^([\\s\\S]*?[.!?\\n])(?:\\s+|$)").find(sentBuf)
-                                    if (mEnd != null && mEnd.groupValues[1].trim().length >= 8) {
-                                        speaker.enqueue(mEnd.groupValues[1].trim())
-                                        sentBuf = sentBuf.substring(mEnd.range.last + 1).trimStart()
-                                        firstChunkSent = true
-                                    } else if (!firstChunkSent) {
-                                        val mComma = Regex("^([\\s\\S]*?[,;:])(?:\\s+|$)").find(sentBuf)
-                                        if (mComma != null && mComma.groupValues[1].trim().length >= 26) {
-                                            speaker.enqueue(mComma.groupValues[1].trim())
-                                            sentBuf = sentBuf.substring(mComma.range.last + 1).trimStart()
-                                            firstChunkSent = true
-                                        } else break
-                                    } else if (sentBuf.length >= 140) {
-                                        val cut = sentBuf.lastIndexOf(' ', 140).let { if (it < 40) 140 else it }
-                                        speaker.enqueue(sentBuf.substring(0, cut).trim())
-                                        sentBuf = sentBuf.substring(cut).trimStart()
-                                        firstChunkSent = true
-                                    } else break
+                            val parts = JSONObject(dataStr).optJSONArray("candidates")
+                                ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
+                            for (i in 0 until parts.length()) {
+                                val chunk = parts.getJSONObject(i).optString("text", "")
+                                if (chunk.isNotEmpty()) {
+                                    fullAcc.append(chunk)
+                                    sentBuf += chunk
+                                    val pair = flushSpeechBuffer(sentBuf, firstChunkSent, speaker)
+                                    sentBuf = pair.first
+                                    firstChunkSent = pair.second
                                 }
                             }
                         } catch (_: Exception) {}
                     }
                 }
+                val answer = fullAcc.toString().trim()
+                if (answer.isNotEmpty()) {
+                    if (sentBuf.isNotBlank()) speaker.enqueue(sentBuf.trim())
+                    MipuStateBus.log("Mipu [Trực tiếp 0-Server]: $answer")
+                    speaker.finish()
+                    recordTurn(prompt, answer)
+                    return answer
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
             }
-        } catch (e: Exception) {
-            MipuStateBus.log("Lỗi kết nối Cloud AI: ${e.message}")
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun flushSpeechBuffer(bufIn: String, firstSentIn: Boolean, speaker: MipuVoicePlayer.StreamSpeaker): Pair<String, Boolean> {
+        var sentBuf = bufIn
+        var firstChunkSent = firstSentIn
+        while (true) {
+            val mEnd = Regex("^([\\s\\S]*?[.!?\\n])(?:\\s+|$)").find(sentBuf)
+            if (mEnd != null && mEnd.groupValues[1].trim().length >= 8) {
+                speaker.enqueue(mEnd.groupValues[1].trim())
+                sentBuf = sentBuf.substring(mEnd.range.last + 1).trimStart()
+                firstChunkSent = true
+            } else if (!firstChunkSent) {
+                val mComma = Regex("^([\\s\\S]*?[,;:])(?:\\s+|$)").find(sentBuf)
+                if (mComma != null && mComma.groupValues[1].trim().length >= 26) {
+                    speaker.enqueue(mComma.groupValues[1].trim())
+                    sentBuf = sentBuf.substring(mComma.range.last + 1).trimStart()
+                    firstChunkSent = true
+                } else break
+            } else if (sentBuf.length >= 140) {
+                val cut = sentBuf.lastIndexOf(' ', 140).let { if (it < 40) 140 else it }
+                speaker.enqueue(sentBuf.substring(0, cut).trim())
+                sentBuf = sentBuf.substring(cut).trimStart()
+                firstChunkSent = true
+            } else break
+        }
+        return Pair(sentBuf, firstChunkSent)
+    }
+
+    private fun streamCloudAiAndSpeak(prompt: String): Pair<String, Boolean> {
+        val fullAcc = StringBuilder()
+        var sentBuf = ""
+        var firstChunkSent = false
+        val speaker = voicePlayer.createStreamSpeaker()
+
+        val payload = JSONObject().apply {
+            put("message", prompt)
+            put("device", deviceLabel)
+            put("stream", true)
+            val histArr = JSONArray()
+            synchronized(this@MipuBrain) {
+                for ((r, c) in history) {
+                    histArr.put(JSONObject().apply {
+                        put("role", r)
+                        put("content", c)
+                    })
+                }
+            }
+            put("history", histArr)
+        }
+
+        // Up to 2 attempts with generous timeout so Render Cloud wakes cleanly even if cold!
+        for (attempt in 1..2) {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("$CLOUD_BASE_URL/api/siri/mipu-chat")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 12000
+                    readTimeout = 48000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "text/event-stream")
+                }
+                conn.outputStream.use { os ->
+                    os.write(payload.toString().toByteArray(Charsets.UTF_8))
+                    os.flush()
+                }
+
+                if (conn.responseCode == 200) {
+                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val l = line ?: continue
+                            if (!l.startsWith("data: ")) continue
+                            try {
+                                val obj = JSONObject(l.substring(6))
+                                val chunk = obj.optString("chunk", "")
+                                if (chunk.isNotEmpty()) {
+                                    fullAcc.append(chunk)
+                                    sentBuf += chunk
+                                    val pair = flushSpeechBuffer(sentBuf, firstChunkSent, speaker)
+                                    sentBuf = pair.first
+                                    firstChunkSent = pair.second
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    if (fullAcc.isNotEmpty()) break
+                }
+            } catch (e: Exception) {
+                MipuStateBus.log("Cloud AI lần $attempt: ${e.message}")
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+            if (attempt == 1 && fullAcc.isEmpty()) {
+                try { Thread.sleep(1000) } catch (_: Exception) {}
+            }
         }
 
         val answer = fullAcc.toString().trim().ifEmpty {
-            "Dạ hiện đường truyền mạng hơi chậm, chủ nhân thử hỏi lại giúp em nhé?"
+            fetchDirectZeroServerFallback(prompt)
         }
         if (sentBuf.isNotBlank()) {
             speaker.enqueue(sentBuf.trim())

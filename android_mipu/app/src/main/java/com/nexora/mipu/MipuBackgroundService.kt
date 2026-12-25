@@ -463,6 +463,21 @@ class MipuBackgroundService : Service() {
         Thread { appLauncher.refreshAppIndex(true) }.start()
         alarmManager.syncNextAlarmDisplay()
 
+        // Keep Render Cloud permanently warm (0s cold start!) every 9 min even when PC & local server are OFF!
+        Thread({
+            while (running) {
+                try {
+                    val conn = (java.net.URL("${MipuBrain.CLOUD_BASE_URL}/api/health").openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 6000
+                        readTimeout = 8000
+                    }
+                    conn.responseCode
+                    conn.disconnect()
+                } catch (_: Exception) {}
+                try { Thread.sleep(540_000L) } catch (_: InterruptedException) { break }
+            }
+        }, "MipuCloudKeepAlive").start()
+
         // Pre-cache smart alarm spoken prompts in background so they play with 0ms delay!
         Thread {
             try {

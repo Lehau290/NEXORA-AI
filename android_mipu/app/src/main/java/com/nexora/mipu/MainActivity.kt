@@ -26,6 +26,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -47,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var speakerRouteBtn: Button
     private lateinit var overlayBtn: Button
     private lateinit var batteryBtn: Button
+    private lateinit var directKeyBtn: Button
     private lateinit var sensitiveBtn: Button
     private lateinit var unlimitedBtn: Button
     private lateinit var alarmStatusTv: TextView
@@ -291,17 +293,19 @@ class MainActivity : AppCompatActivity() {
             bottomMargin = dp(6)
         })
 
-        // 5. Realme / Xiaomi Background Keep-Alive & Overlay (Open Apps from Background!) Row
+        // 5. Realme / Xiaomi Background Keep-Alive, Overlay & Zero-Server Direct Key Row
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            weightSum = 3f
+            weightSum = 4f
         }
-        overlayBtn = makeSmallBtn("🪟 Quyền mở App ngầm") { requestOverlayPermission() }
-        batteryBtn = makeSmallBtn("🔋 Tắt tiết kiệm pin") { requestIgnoreBatteryOptimization() }
-        val autostartBtn = makeSmallBtn("🚀 Tự chạy / Cửa sổ nền") { openAutostartSettings() }
-        row2.addView(overlayBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        row2.addView(batteryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        row2.addView(autostartBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        overlayBtn = makeSmallBtn("🪟 Mở App ngầm") { requestOverlayPermission() }
+        batteryBtn = makeSmallBtn("🔋 Tắt giới hạn pin") { requestIgnoreBatteryOptimization() }
+        val autostartBtn = makeSmallBtn("🚀 Tự chạy") { openAutostartSettings() }
+        directKeyBtn = makeSmallBtn("🔑 0-Server Key") { showDirectKeyDialog() }
+        row2.addView(overlayBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        row2.addView(batteryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        row2.addView(autostartBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) })
+        row2.addView(directKeyBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(6)
         })
@@ -507,6 +511,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showDirectKeyDialog() {
+        val prefs = getSharedPreferences(MipuBackgroundService.PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(MipuBrain.PREF_DIRECT_GEMINI_KEY, "") ?: ""
+        val input = EditText(this).apply {
+            hint = "Dán Gemini API Key (tùy chọn — giúp chạy không cần cả server Cloud!)"
+            setText(existing)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🔑 API Key Gemini trực tiếp (0-Server)")
+            .setMessage("Mipu đã chạy sẵn qua Cloud 24/7 khi tắt server máy tính. Nếu muốn Mipu gọi thẳng Google Gemini ngay cả khi tắt mọi server, dán Gemini Key vào đây:")
+            .setView(input)
+            .setPositiveButton("Lưu Key") { _, _ ->
+                val v = input.text.toString().trim()
+                prefs.edit().putString(MipuBrain.PREF_DIRECT_GEMINI_KEY, v).apply()
+                refreshUi()
+                Toast.makeText(
+                    this,
+                    if (v.length >= 20) "✅ Đã bật chế độ gọi AI trực tiếp 0-Server!" else "Đã quay về chế độ Cloud 24/7 mặc định",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
     private fun requestOverlayPermission() {
         try {
             if (Settings.canDrawOverlays(this)) {
@@ -597,8 +627,12 @@ class MainActivity : AppCompatActivity() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         batteryBtn.text = if (pm.isIgnoringBatteryOptimizations(packageName)) "✅ Pin: Không giới hạn" else "🔋 Tắt tiết kiệm pin"
         val hasOverlay = try { Settings.canDrawOverlays(this) } catch (_: Exception) { false }
-        overlayBtn.text = if (hasOverlay) "✅ Mở App ngầm: BẬT" else "🪟 Bật mở App ngầm"
+        overlayBtn.text = if (hasOverlay) "✅ Mở App: BẬT" else "🪟 Mở App ngầm"
         overlayBtn.background = if (hasOverlay) roundedBg("#064E3B", 13, "#10B981") else roundedBg("#78350F", 13, "#F59E0B")
+        val hasDirectKey = (getSharedPreferences(MipuBackgroundService.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(MipuBrain.PREF_DIRECT_GEMINI_KEY, "")?.trim()?.length ?: 0) >= 20
+        directKeyBtn.text = if (hasDirectKey) "✅ 0-Server AI" else "🔑 0-Server Key"
+        directKeyBtn.background = if (hasDirectKey) roundedBg("#064E3B", 13, "#10B981") else roundedBg("#161C2E", 13, "#2A3550")
         if (MipuStateBus.isAlarmActive) {
             alarmStatusTv.text = "🔔 ĐANG BÁO THỨC! Tắt thông báo để trả lời Mipu hoặc bấm Dậy rồi"
             alarmStatusTv.setTextColor(Color.parseColor("#FDA4AF"))
