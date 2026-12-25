@@ -37,15 +37,15 @@ const VoiceAssistant = {
   cachedGreetingBlob: null,
   cachedGreetingStyle: null,
 
-  // Flexible wake-word patterns covering "Hey Mipu", "Mipu", "Mipu ơi" + real Vietnamese STT acoustic matches (midu, miu, mimi, baby boo, bibo, hi vivo, mi buồn...)
+  // Flexible wake-word patterns covering "Hey Mipu", "Mipu", "Mipu ơi" + real Vietnamese/English STT acoustic matches
   wakeRegexList: [
-    /(?:^|[\s,.;!?])(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|miphu|midu|mi[\s-]*du|miku|mitu|miu|mimi|mibu|mibo|mi[\s-]*buồn|bibo|bi[\s-]*bo|bibu|bidu|vivo|vi\s*vo|nexora|trợ\s*lý)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
-    /(?:^|[\s,.;!?])(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mi[\s-]*buồn|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|bidu|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|mi[\s-]*pô|miphu|mi[\s-]*phu|meepo|meepoo|meebo|meep|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|máy[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|b[íì][\s-]*bô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|miphu|meepo|meebo|midu|mi[\s-]*du|miku|mitu|miu|mimi|mibu|mibo|máy[\s-]*bo|mi[\s-]*buồn|bibo|bi[\s-]*bo|bibu|b[íì][\s-]*bô|bidu|vivo|vi\s*vo|nexora|trợ\s*lý)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
+    /(?:^|[\s,.;!?])(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|mi[\s-]*pô|miphu|mi[\s-]*phu|meepo|meepoo|meebo|meep|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|máy[\s-]*bo|mi[\s-]*buồn|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|b[íì][\s-]*bô|bidu|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i,
     /^\s*(?:vivo|vi\s*vo)\s*[,.:;!?]*\s*$/i
   ],
 
-  standaloneWakeRegex: /^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*)?(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
+  standaloneWakeRegex: /^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*)?(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|mi[\s-]*pô|miphu|mi[\s-]*phu|meepo|meepoo|meebo|meep|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|máy[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|b[íì][\s-]*bô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
 
   // Hands-free direct video & volume voice commands allowed in standby even without saying "Hey Seri"
   directMediaControlRegex: /^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|(?:mở|xem|lướt|vào|bật)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|tik\s*tok|tích\s+tốc|tít\s+tốc|tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|tắt\s+nhạc|dừng\s+nhạc|(?:tăng|giảm|hạ|chỉnh|đặt)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|tối\s+đa|\d{1,3}\s*%?))?|(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi))*\s*[.!?]*\s*$/i,
@@ -260,7 +260,13 @@ const VoiceAssistant = {
   async startMicVisualizer() {
     if (this.micStream || !navigator.mediaDevices?.getUserMedia) return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          autoGainControl: true,
+          noiseSuppression: true,
+          echoCancellation: true
+        }
+      });
       this.micStream = stream;
       const ctx = this._ensureAudioCtx();
       if (!ctx) return;
@@ -277,7 +283,7 @@ const VoiceAssistant = {
         let sum = 0;
         for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
         const avg = sum / dataArray.length;
-        const scale = this.state === "listening" ? 1 + Math.min(0.28, avg / 140) : 1;
+        const scale = this.state === "listening" ? 1 + Math.min(0.32, avg / 75) : 1;
         const orb = document.getElementById("siri-orb-core");
         if (orb && this.state === "listening") {
           orb.style.transform = `scale(${scale.toFixed(3)})`;
@@ -646,8 +652,8 @@ const VoiceAssistant = {
     this.startMicVisualizer();
     this.startRecognition();
 
-    // In continuous conversation mode, give a comfortable 20s think pause before returning to standby
-    const waitMs = this.continuousFollowUp ? 20000 : 10000;
+    // In continuous conversation mode, keep listening smoothly for up to 2 minutes between turns!
+    const waitMs = this.continuousFollowUp ? 120000 : 12000;
     this.noSpeechTimer = setTimeout(() => {
       if (this.state === "listening" && !this.activeCommandText.trim()) {
         this.updateTranscriptUI("Chưa nghe thấy câu tiếp theo — chạm quả cầu hoặc gọi 'Hey Mipu' lại nhé.", true);
@@ -1118,7 +1124,7 @@ const VoiceAssistant = {
         if (this.isOverlayOpen() && this.state !== "listening") {
           this.enterListeningMode("", true);
         }
-      }, 350);
+      }, 220);
     } else if (this.wakeWordEnabled) {
       this.closeOverlay();
     } else {
