@@ -339,8 +339,9 @@ def stream_chat():
     )
     if voice_mode:
         system_prompt += (
-            "\n\n[CHẾ ĐỘ TRỢ LÝ GIỌNG NÓI MIPU]: Bạn tên là Mipu. Hãy trả lời THẲNG VÀO CÂU HỎI, ngắn gọn, tự nhiên, "
-            "thân thiện và dễ thương bằng tiếng Việt (xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'). "
+            "\n\n[CHẾ ĐỘ TRỢ LÝ GIỌNG NÓI MIPU]: Bạn tên là Mipu. Hãy trả lời THẲNG VÀO CÂU HỎI, thật ngắn gọn (1 đến 2 câu ngắn dễ nghe), "
+            "tự nhiên, thân thiện và dễ thương bằng tiếng Việt (xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'). "
+            "Sau khi trả lời xong, hãy linh hoạt hỏi lại chủ nhân 1 câu hỏi nối tiếp ngắn gọn, tự nhiên và liên quan đến chủ đề đang nói. "
             "TUYỆT ĐỐI KHÔNG viết tiêu đề rườm rà như 'Phân tích chi tiết', 'Tổng quan vấn đề', "
             "KHÔNG mở bài dài dòng, đi thẳng vào đáp án chính xác luôn."
         )
@@ -405,7 +406,10 @@ def stream_chat():
                 pass
 
             provider = get_ai_provider(provider_name=prov_name, user_api_key=user_api_key)
-            for chunk in provider.stream_generate(history, system_prompt=system_prompt, model=effective_model, image_data=image_data):
+            stream_kwargs = {"system_prompt": system_prompt, "model": effective_model, "image_data": image_data}
+            if voice_mode:
+                stream_kwargs["max_tokens"] = 220
+            for chunk in provider.stream_generate(history, **stream_kwargs):
                 full_response_parts.append(chunk)
                 yield f"event: chunk\ndata: {json.dumps({'text': chunk})}\n\n"
 

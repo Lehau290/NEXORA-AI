@@ -57,14 +57,14 @@ def create_app():
             'microphone=(self), camera=(self)'
         )
 
-        # Smart cache headers for static assets vs HTML
+        # Smart cache headers for static assets vs HTML/PWA
         path = request.path or ""
         if path.startswith("/static/images/"):
             response.headers["Cache-Control"] = "public, max-age=86400"
+        elif path in ("/sw.js", "/manifest.json", "/mipu", "/"):
+            response.headers["Cache-Control"] = "no-cache"
         elif path.startswith("/static/"):
             response.headers["Cache-Control"] = "public, max-age=300, must-revalidate"
-        elif path == "/":
-            response.headers["Cache-Control"] = "no-cache"
 
         # Gzip compress compressible HTML/JS/CSS/JSON responses >= 1KB (saves ~75-80% bandwidth!)
         mimetype = (response.mimetype or "").lower()
@@ -102,6 +102,22 @@ def create_app():
     @app.route("/")
     def index():
         return render_template("index.html")
+
+    # Dedicated Standalone Mobile & Tablet Mipu Voice App (Realme C53 & Xiaomi Redmi Pad 2 9.7 PWA)
+    @app.route("/mipu")
+    def mipu_mobile_app():
+        return render_template("mipu_mobile.html")
+
+    @app.route("/manifest.json")
+    def pwa_manifest():
+        return send_from_directory("static", "manifest.json", mimetype="application/manifest+json")
+
+    @app.route("/sw.js")
+    def pwa_service_worker():
+        res = send_from_directory("static", "sw.js", mimetype="application/javascript")
+        res.headers["Service-Worker-Allowed"] = "/"
+        res.headers["Cache-Control"] = "no-cache"
+        return res
 
     @app.route("/favicon.ico")
     def favicon():

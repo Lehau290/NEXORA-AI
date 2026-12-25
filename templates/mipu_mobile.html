@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Mipu AI — Trợ Lý Giọng Nói NEXORA</title>
+  <meta name="description" content="Trợ lý giọng nói Mipu AI nữ đáng yêu dành cho điện thoại Realme C53 và máy tính bảng Xiaomi Redmi Pad 2 9.7.">
+  <meta name="theme-color" content="#7C5CFC">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Mipu AI">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/images/mipu-icon-192.png">
+  <link rel="apple-touch-icon" href="/static/images/mipu-icon-512.png">
+  <style>
+    :root {
+      --bg: #080A12;
+      --card: rgba(21, 25, 38, 0.84);
+      --border: rgba(255, 255, 255, 0.09);
+      --primary: #7C5CFC;
+      --cyan: #22D3EE;
+      --pink: #F472B6;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; width: 100%;
+      background: radial-gradient(circle at 20% 15%, rgba(124, 92, 252, 0.22), transparent 48%),
+                  radial-gradient(circle at 82% 85%, rgba(34, 211, 238, 0.18), transparent 50%),
+                  var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      overflow: hidden;
+    }
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      width: 100%;
+      padding: env(safe-area-inset-top, 10px) 14px env(safe-area-inset-bottom, 12px);
+      gap: 10px;
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+    /* Top Header */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+      padding: 6px 4px 2px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+    }
+    .brand-avatar {
+      width: 38px; height: 38px; border-radius: 50%;
+      border: 2px solid rgba(34, 211, 238, 0.65);
+      object-fit: cover;
+      box-shadow: 0 0 18px rgba(124, 92, 252, 0.45);
+    }
+    .brand-title { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 11px; color: var(--cyan); font-weight: 600; }
+    .top-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .pill-btn {
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.78);
+      color: #E2E8F0;
+      font-size: 11px; font-weight: 700;
+      padding: 7px 11px; border-radius: 999px;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+      transition: transform 0.15s ease, border-color 0.2s ease, background 0.2s ease;
+    }
+    .pill-btn:active { transform: scale(0.95); }
+    .pill-btn.active {
+      border-color: rgba(34, 211, 238, 0.75);
+      background: linear-gradient(135deg, rgba(124, 92, 252, 0.35), rgba(34, 211, 238, 0.25));
+      color: #CFFAFE;
+    }
+    .pill-btn.install-btn {
+      background: linear-gradient(135deg, #7C5CFC, #22D3EE);
+      border-color: transparent; color: #fff;
+      box-shadow: 0 4px 16px rgba(124, 92, 252, 0.4);
+    }
+
+    /* Main Layout: Phone Vertical (Realme C53) vs Tablet Split (Xiaomi Redmi Pad 2 9.7) */
+    .main-grid {
+      flex: 1; min-height: 0;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    @media (min-width: 768px) {
+      .main-grid {
+        display: grid;
+        grid-template-columns: 360px 1fr;
+        gap: 16px;
+        padding: 4px 6px;
+      }
+    }
+
+    /* Orb Stage */
+    .orb-panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 14px 14px 12px;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 10px;
+      flex-shrink: 0;
+      position: relative;
+      backdrop-filter: blur(16px);
+    }
+    @media (min-width: 768px) {
+      .orb-panel { padding: 24px 20px; gap: 16px; }
+    }
+    .orb-wrap {
+      position: relative;
+      width: 126px; height: 126px;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; user-select: none;
+    }
+    @media (min-width: 768px) {
+      .orb-wrap { width: 172px; height: 172px; }
+    }
+    .orb-ring {
+      position: absolute; inset: -10px; border-radius: 50%;
+      background: conic-gradient(from 0deg, #7C5CFC, #22D3EE, #F472B6, #7C5CFC);
+      filter: blur(14px); opacity: 0.45;
+      transition: opacity 0.25s ease, transform 0.12s linear;
+      animation: spin 7s linear infinite;
+    }
+    .orb-core {
+      position: relative; z-index: 2;
+      width: 100%; height: 100%; border-radius: 50%;
+      background: radial-gradient(circle at 30% 25%, #A78BFA, #5B21B6 48%, #0E7490 95%);
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      box-shadow: inset 0 0 26px rgba(34, 211, 238, 0.45), 0 12px 35px rgba(124, 92, 252, 0.45);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      overflow: hidden;
+      transition: transform 0.1s ease-out;
+    }
+    .orb-core img {
+      width: 78%; height: 78%; object-fit: cover; border-radius: 50%;
+      opacity: 0.92; pointer-events: none;
+    }
+    .state-listening .orb-ring { opacity: 0.95; animation-duration: 2.2s; }
+    .state-speaking .orb-ring { opacity: 0.9; animation-duration: 3s; background: conic-gradient(from 0deg, #F472B6, #22D3EE, #A78BFA, #F472B6); }
+    .state-thinking .orb-ring { opacity: 0.85; animation-duration: 1.4s; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .status-line {
+      font-size: 14px; font-weight: 800; text-align: center;
+      background: linear-gradient(90deg, #F8FAFC, #67E8F9);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .hint-line { font-size: 11.5px; color: var(--muted); text-align: center; line-height: 1.35; }
+    .live-heard {
+      width: 100%; min-height: 22px; text-align: center;
+      font-size: 12.5px; color: #E2E8F0; font-style: italic;
+      padding: 0 8px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .controls-row {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: 100%;
+    }
+
+    /* Right / Bottom Chat & Android Apps Panel */
+    .chat-panel {
+      flex: 1; min-height: 0;
+      display: flex; flex-direction: column;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      overflow: hidden;
+      backdrop-filter: blur(16px);
+    }
+    .quick-apps {
+      display: flex; gap: 6px; overflow-x: auto;
+      padding: 10px 12px 8px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      scrollbar-width: none;
+    }
+    .quick-apps::-webkit-scrollbar { display: none; }
+    .app-chip {
+      flex-shrink: 0;
+      border: 1px solid rgba(255,255,255,0.1);
+      background: rgba(15, 23, 42, 0.85);
+      color: #E2E8F0;
+      font-size: 11.5px; font-weight: 700;
+      padding: 6px 11px; border-radius: 14px;
+      cursor: pointer; white-space: nowrap;
+    }
+    .app-chip:active { transform: scale(0.95); background: rgba(124, 92, 252, 0.35); }
+
+    .messages {
+      flex: 1; min-height: 0; overflow-y: auto;
+      padding: 12px; display: flex; flex-direction: column; gap: 10px;
+      scroll-behavior: smooth;
+    }
+    .msg {
+      max-width: 86%; padding: 10px 13px; border-radius: 18px;
+      font-size: 13.5px; line-height: 1.48; word-wrap: break-word;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, #7C5CFC, #5B42E8);
+      color: #fff; border-bottom-right-radius: 5px;
+    }
+    .msg.mipu {
+      align-self: flex-start;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(34, 211, 238, 0.25);
+      color: #F1F5F9; border-bottom-left-radius: 5px;
+    }
+    .msg-label {
+      font-size: 10px; font-weight: 800; letter-spacing: 0.04em;
+      text-transform: uppercase; margin-bottom: 3px; opacity: 0.78;
+    }
+
+    .input-bar {
+      display: flex; align-items: center; gap: 8px;
+      padding: 9px 10px;
+      border-top: 1px solid var(--border);
+      background: rgba(8, 10, 18, 0.75);
+      flex-shrink: 0;
+    }
+    .input-bar input {
+      flex: 1; background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 999px; color: #fff;
+      padding: 10px 14px; font-size: 13.5px; outline: none;
+    }
+    .input-bar input:focus { border-color: var(--cyan); }
+    .send-btn {
+      width: 40px; height: 40px; border-radius: 50%; border: none;
+      background: linear-gradient(135deg, #7C5CFC, #22D3EE);
+      color: #fff; font-size: 16px; font-weight: 800; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* Install Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 60;
+      background: rgba(4, 6, 12, 0.82); backdrop-filter: blur(8px);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%; max-width: 440px;
+      background: #121624; border: 1px solid rgba(34, 211, 238, 0.35);
+      border-radius: 24px; padding: 20px; color: #F8FAFC;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+    }
+    .modal-card h3 { margin: 0 0 8px; font-size: 17px; color: #67E8F9; }
+    .modal-card p, .modal-card li { font-size: 13px; color: #CBD5E1; line-height: 1.5; }
+    .modal-card ol { padding-left: 18px; margin: 8px 0 14px; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <img class="brand-avatar" src="/static/images/mipu-icon-192.png" alt="Mipu AI">
+        <div>
+          <div class="brand-title">Mipu AI</div>
+          <div id="device-badge" class="brand-sub">Android • Sẵn sàng 24/7</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-install-app" type="button" class="pill-btn install-btn" onclick="MipuMobile.promptInstall()">📲 Cài App</button>
+        <a href="/#/chat" class="pill-btn" style="text-decoration:none;">🌐 Full Web</a>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- Left / Top: Mipu Glowing Orb -->
+      <section class="orb-panel">
+        <div id="orb-wrap" class="orb-wrap" onclick="MipuMobile.handleOrbTap()">
+          <div class="orb-ring"></div>
+          <div id="orb-core" class="orb-core">
+            <img src="/static/images/mipu-icon-192.png" alt="Mipu">
+          </div>
+        </div>
+        <div id="status-line" class="status-line">Chạm vào Mipu để bắt đầu nói chuyện</div>
+        <div id="live-heard" class="live-heard">Nói "Hey Mipu", "Mipu ơi" hoặc chạm quả cầu</div>
+        <div id="hint-line" class="hint-line">Hoạt động độc lập 24/7 — không cần bật server máy tính</div>
+
+        <div class="controls-row">
+          <button id="btn-wake" type="button" class="pill-btn" onclick="MipuMobile.toggleWakeMode()">🎙️ Hey Mipu: TẮT</button>
+          <button id="btn-cont" type="button" class="pill-btn active" onclick="MipuMobile.toggleContinuous()">♾️ Liên tục: BẬT</button>
+          <button id="btn-speak" type="button" class="pill-btn active" onclick="MipuMobile.toggleSpeak()">🔊 Giọng nữ: BẬT</button>
+          <button id="btn-wakelock" type="button" class="pill-btn" onclick="MipuMobile.toggleWakeLock()">💡 Giữ màn hình</button>
+        </div>
+      </section>
+
+      <!-- Right / Bottom: Quick Android Apps + Conversation -->
+      <section class="chat-panel">
+        <div class="quick-apps">
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('zalo')">💬 Zalo</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('tiktok')">🎵 TikTok</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('youtube')">▶️ YouTube</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('facebook')">📘 Facebook</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('messenger')">⚡ Messenger</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('maps')">🗺️ Maps</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('spotify')">🎧 Spotify</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.openAndroidApp('shopee')">🛒 Shopee</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.quickAsk('Thời tiết hôm nay ở TP.HCM thế nào?')">⛅ Thời tiết</button>
+          <button type="button" class="app-chip" onclick="MipuMobile.quickAsk('Bây giờ là mấy giờ?')">🕒 Mấy giờ</button>
+        </div>
+
+        <div id="messages" class="messages">
+          <div class="msg mipu">
+            <div class="msg-label">🌸 Mipu AI</div>
+            <div>Dạ em Mipu chào chủ nhân ạ! Chủ nhân hãy chạm vào quả cầu hoặc bật <b>Hey Mipu</b> để trò chuyện liên tục và mở ứng dụng trên điện thoại/máy tính bảng nhé. Hôm nay chủ nhân muốn em giúp gì đầu tiên ạ?</div>
+          </div>
+        </div>
+
+        <form class="input-bar" onsubmit="MipuMobile.handleTextSubmit(event)">
+          <input id="text-input" type="text" placeholder="Nhắn hoặc nói: Mở Zalo, Mở TikTok, Hôm nay là ngày gì..." autocomplete="off">
+          <button type="submit" class="send-btn" title="Gửi">➤</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Android Install Guide Modal (Realme C53 & Xiaomi Redmi Pad 2 9.7) -->
+  <div id="install-modal" class="modal-backdrop" onclick="if(event.target===this)this.classList.remove('open')">
+    <div class="modal-card">
+      <h3>📲 Cài Mipu thành App trên Android</h3>
+      <p><b>Realme C53</b> & <b>Xiaomi Redmi Pad 2 9.7</b> (Google Chrome):</p>
+      <ol>
+        <li>Mở trang này bằng <b>Google Chrome</b>.</li>
+        <li>Bấm biểu tượng <b>⋮ (3 chấm góc trên bên phải)</b>.</li>
+        <li>Chọn <b>"Thêm vào màn hình chính"</b> (hoặc <b>"Cài đặt ứng dụng"</b>) → bấm <b>Cài đặt</b>.</li>
+        <li>Biểu tượng <b>Mipu AI</b> sẽ xuất hiện ngay trên màn hình chính như ứng dụng thật, mở 1 chạm là gọi được <b>"Hey Mipu"</b>!</li>
+      </ol>
+      <button type="button" class="pill-btn install-btn" style="width:100%;justify-content:center;padding:11px;" onclick="document.getElementById('install-modal').classList.remove('open')">Đã hiểu!</button>
+    </div>
+  </div>
+
+  <script>
+    const MipuMobile = {
+      state: "idle", // idle | standby | listening | thinking | speaking
+      wakeEnabled: false,
+      continuousMode: true,
+      autoSpeak: true,
+      wakeLockSentinel: null,
+      wakeLockWanted: false,
+      deferredInstallPrompt: null,
+
+      recognition: null,
+      ignoreNextEnd: false,
+      silenceTimer: null,
+      noSpeechTimer: null,
+      restartTimer: null,
+      activeTranscript: "",
+      audioUnlocked: false,
+      audioCtx: null,
+      currentAudio: null,
+      ttsCancelled: false,
+      cachedGreetingBlob: null,
+      history: [],
+      deviceLabel: "điện thoại Android",
+
+      WAKE_GREETING: "Dạ, chủ nhân có yêu cầu gì ạ?",
+      wakeRegexList: [
+        /(?:^|[\s,.;!?])(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|meepo|meepoo|meebo|meep|midu|mi[\s-]*du|miku|mitu|miu|mimi|mibu|mibo|máy[\s-]*bo|mi[\s-]*buồn|bibo|bi[\s-]*bo|bibu|b[íì][\s-]*bô|bidu|vivo|vi\s*vo|nexora)(?:[\s,.:;!?]+|$)/i,
+        /(?:^|[\s,.;!?])(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|meepo|meebo|midu|miu|mimi|mibu|mibo|bibo|bibu|bidu|vivo|vi\s*vo|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
+        /(?:^|[\s,.;!?])(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|meepo|meebo|midu|miku|miu|mimi|mibu|mibo|máy[\s-]*bo|bibo|bibu|b[íì][\s-]*bô|bidu)(?:[\s,.:;!?]+|$)/i,
+        /^\s*(?:vivo|vi\s*vo)(?:\s+(?:mở|bật|tắt|phát|xem|tìm)\b.*|[\s,.:;!?]*$)/i
+      ],
+      standaloneWakeRegex: /^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*)?(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|meepo|meebo|midu|miku|miu|mimi|mibu|mibo|máy[\s-]*bo|bibo|bibu|b[íì][\s-]*bô|bidu|vivo|vi\s*vo|nexora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
+
+      // Native Android Intent / Deep Link Directory for Realme C53 & Xiaomi Redmi Pad 2 9.7
+      androidApps: [
+        { id: "zalo", name: "Zalo", keys: ["zalo", "da lô", "gia lô"], intent: "intent://#Intent;package=com.zing.zalo;end", web: "https://chat.zalo.me" },
+        { id: "tiktok", name: "TikTok", keys: ["tiktok", "tik tok", "tích tốc", "tít tốc"], intent: "intent://#Intent;package=com.ss.android.ugc.trill;end", web: "https://www.tiktok.com", searchWeb: "https://www.tiktok.com/search?q=" },
+        { id: "youtube", name: "YouTube", keys: ["youtube", "du túp", "yêu túp"], intent: "intent://www.youtube.com/#Intent;scheme=https;package=com.google.android.youtube;end", web: "https://m.youtube.com", searchWeb: "https://m.youtube.com/results?search_query=" },
+        { id: "facebook", name: "Facebook", keys: ["facebook", "phây búc", "fb"], intent: "intent://#Intent;package=com.facebook.katana;end", web: "https://m.facebook.com" },
+        { id: "messenger", name: "Messenger", keys: ["messenger", "méc sen gơ", "nhắn tin facebook"], intent: "intent://#Intent;package=com.facebook.orca;end", web: "https://www.messenger.com" },
+        { id: "instagram", name: "Instagram", keys: ["instagram", "insta"], intent: "intent://#Intent;package=com.instagram.android;end", web: "https://www.instagram.com" },
+        { id: "telegram", name: "Telegram", keys: ["telegram", "tê lê gram"], intent: "intent://#Intent;package=org.telegram.messenger;end", web: "https://web.telegram.org" },
+        { id: "spotify", name: "Spotify", keys: ["spotify"], intent: "intent://#Intent;package=com.spotify.music;end", web: "https://open.spotify.com" },
+        { id: "maps", name: "Google Maps", keys: ["google maps", "bản đồ", "maps", "chỉ đường"], intent: "intent://maps.google.com/#Intent;scheme=https;package=com.google.android.apps.maps;end", web: "https://maps.google.com", searchWeb: "https://maps.google.com/?q=" },
+        { id: "shopee", name: "Shopee", keys: ["shopee", "sóp pi"], intent: "intent://#Intent;package=com.shopee.vn;end", web: "https://shopee.vn", searchWeb: "https://shopee.vn/search?keyword=" },
+        { id: "lazada", name: "Lazada", keys: ["lazada"], intent: "intent://#Intent;package=com.lazada.android;end", web: "https://www.lazada.vn" },
+        { id: "gmail", name: "Gmail", keys: ["gmail", "email", "mail"], intent: "intent://#Intent;package=com.google.android.gm;end", web: "https://mail.google.com" },
+        { id: "capcut", name: "CapCut", keys: ["capcut", "cáp cắt"], intent: "intent://#Intent;package=com.lemon.lvoverseas;end", web: "https://www.capcut.com" },
+        { id: "netflix", name: "Netflix", keys: ["netflix"], intent: "intent://#Intent;package=com.netflix.mediaclient;end", web: "https://www.netflix.com" },
+        { id: "chrome", name: "Chrome", keys: ["chrome", "google chrome", "trình duyệt"], intent: "intent://www.google.com/#Intent;scheme=https;package=com.android.chrome;end", web: "https://www.google.com" },
+        { id: "google", name: "Google", keys: ["google", "gú gồ"], intent: "intent://www.google.com/#Intent;scheme=https;package=com.google.android.googlequicksearchbox;end", web: "https://www.google.com", searchWeb: "https://www.google.com/search?q=" },
+        { id: "settings", name: "Cài đặt", keys: ["cài đặt", "settings"], intent: "intent:#Intent;action=android.settings.SETTINGS;end", web: null },
+        { id: "camera", name: "Máy ảnh", keys: ["camera", "máy ảnh", "chụp ảnh"], intent: "intent:#Intent;action=android.media.action.STILL_IMAGE_CAMERA;end", web: null },
+        { id: "clock", name: "Đồng hồ / Báo thức", keys: ["đồng hồ", "báo thức", "clock"], intent: "intent:#Intent;action=android.intent.action.SHOW_ALARMS;end", web: null }
+      ],
+
+      init() {
+        this.detectDevice();
+        this.registerPWA();
+        this.preloadGreeting();
+
+        // Unlock Android audio on first user tap
+        const unlock = () => {
+          this.unlockAudio();
+          document.removeEventListener("touchstart", unlock);
+          document.removeEventListener("click", unlock);
+        };
+        document.addEventListener("touchstart", unlock, { passive: true });
+        document.addEventListener("click", unlock);
+
+        // Auto-start listening if launched via PWA shortcut "/mipu?autostart=1"
+        if (new URLSearchParams(window.location.search).get("autostart") === "1") {
+          setTimeout(() => this.startListening(), 400);
+        }
+      },
+
+      detectDevice() {
+        const ua = navigator.userAgent || "";
+        const isTablet = window.innerWidth >= 768 || /pad|tablet/i.test(ua);
+        const badge = document.getElementById("device-badge");
+        if (/RMX3760|RMX3761|realme/i.test(ua)) {
+          this.deviceLabel = "điện thoại Realme C53";
+          badge.textContent = "Realme C53 • Tối ưu giọng nói";
+        } else if (/Redmi Pad|Xiaomi|MiPad/i.test(ua) || (isTablet && /Android/i.test(ua))) {
+          this.deviceLabel = "máy tính bảng Xiaomi Redmi Pad 2 9.7";
+          badge.textContent = "Redmi Pad 2 9.7 • Chế độ Tablet";
+        } else if (/Android/i.test(ua)) {
+          this.deviceLabel = isTablet ? "máy tính bảng Android" : "điện thoại Android";
+          badge.textContent = isTablet ? "Android Tablet • Sẵn sàng 24/7" : "Android Phone • Sẵn sàng 24/7";
+        } else {
+          this.deviceLabel = "thiết bị của chủ nhân";
+          badge.textContent = "NEXORA Mipu • Chế độ Độc lập 24/7";
+        }
+      },
+
+      registerPWA() {
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+        }
+        window.addEventListener("beforeinstallprompt", (e) => {
+          e.preventDefault();
+          this.deferredInstallPrompt = e;
+          const btn = document.getElementById("btn-install-app");
+          if (btn) btn.textContent = "📲 Cài Mipu ngay";
+        });
+        window.addEventListener("appinstalled", () => {
+          this.deferredInstallPrompt = null;
+          const btn = document.getElementById("btn-install-app");
+          if (btn) btn.style.display = "none";
+        });
+      },
+
+      async promptInstall() {
+        if (this.deferredInstallPrompt) {
+          this.deferredInstallPrompt.prompt();
+          await this.deferredInstallPrompt.userChoice;
+          this.deferredInstallPrompt = null;
+        } else {
+          document.getElementById("install-modal").classList.add("open");
+        }
+      },
+
+      unlockAudio() {
+        if (this.audioUnlocked) return;
+        this.audioUnlocked = true;
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) {
+            this.audioCtx = new AC();
+            if (this.audioCtx.state === "suspended") this.audioCtx.resume();
+          }
+        } catch {}
+      },
+
+      vibrate(pattern) {
+        try { if (navigator.vibrate) navigator.vibrate(pattern); } catch {}
+      },
+
+      playTone(freqs, dur = 0.11, vol = 0.08) {
+        try {
+          this.unlockAudio();
+          const ctx = this.audioCtx;
+          if (!ctx) return;
+          if (ctx.state === "suspended") ctx.resume();
+          const now = ctx.currentTime;
+          freqs.forEach((f, i) => {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(f, now + i * 0.075);
+            g.gain.setValueAtTime(0.0001, now + i * 0.075);
+            g.gain.exponentialRampToValueAtTime(vol, now + i * 0.075 + 0.015);
+            g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.075 + dur);
+            osc.connect(g); g.connect(ctx.destination);
+            osc.start(now + i * 0.075);
+            osc.stop(now + i * 0.075 + dur + 0.02);
+          });
+        } catch {}
+      },
+
+      async toggleWakeLock(forceOn = null) {
+        const want = forceOn !== null ? forceOn : !this.wakeLockWanted;
+        this.wakeLockWanted = want;
+        const btn = document.getElementById("btn-wakelock");
+        if (want && "wakeLock" in navigator) {
+          try {
+            this.wakeLockSentinel = await navigator.wakeLock.request("screen");
+            this.wakeLockSentinel.addEventListener("release", () => {
+              if (this.wakeLockWanted && document.visibilityState === "visible") {
+                this.toggleWakeLock(true);
+              }
+            });
+            btn.classList.add("active");
+            btn.textContent = "💡 Màn hình: SÁNG";
+            return;
+          } catch {}
+        }
+        if (this.wakeLockSentinel) {
+          try { await this.wakeLockSentinel.release(); } catch {}
+          this.wakeLockSentinel = null;
+        }
+        btn.classList.remove("active");
+        btn.textContent = "💡 Giữ màn hình";
+      },
+
+      setState(st) {
+        this.state = st;
+        const wrap = document.getElementById("orb-wrap");
+        const status = document.getElementById("status-line");
+        wrap.classList.remove("state-listening", "state-thinking", "state-speaking");
+        if (st === "listening") {
+          wrap.classList.add("state-listening");
+          status.textContent = "Mipu đang lắng nghe chủ nhân...";
+        } else if (st === "thinking") {
+          wrap.classList.add("state-thinking");
+          status.textContent = "Mipu đang suy nghĩ...";
+        } else if (st === "speaking") {
+          wrap.classList.add("state-speaking");
+          status.textContent = "Mipu đang trả lời...";
+        } else if (st === "standby") {
+          status.textContent = 'Đang chờ gọi "Hey Mipu" / "Mipu ơi"...';
+        } else {
+          status.textContent = "Chạm vào Mipu để bắt đầu nói chuyện";
+        }
+      },
+
+      appendMsg(role, text) {
+        const box = document.getElementById("messages");
+        const div = document.createElement("div");
+        div.className = `msg ${role === "user" ? "user" : "mipu"}`;
+        div.innerHTML = `<div class="msg-label">${role === "user" ? "👤 Chủ nhân" : "🌸 Mipu AI"}</div><div class="msg-body"></div>`;
+        div.querySelector(".msg-body").textContent = text;
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+        return div.querySelector(".msg-body");
+      },
+
+      async preloadGreeting() {
+        try {
+          const blob = await this.fetchTtsBlob(this.WAKE_GREETING);
+          if (blob && blob.size > 800) this.cachedGreetingBlob = blob;
+        } catch {}
+      },
+
+      async fetchTtsBlob(text) {
+        const res = await fetch("/api/siri/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, style: "cute_vi", lang: "vi-VN" })
+        });
+        if (!res.ok) throw new Error("TTS failed");
+        return await res.blob();
+      },
+
+      async playAudioBlob(blob) {
+        if (!blob || this.ttsCancelled) return;
+        this.setState("speaking");
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audio.preservesPitch = false;
+        audio.mozPreservesPitch = false;
+        audio.webkitPreservesPitch = false;
+        audio.playbackRate = 1.12;
+        this.currentAudio = audio;
+        await new Promise((resolve) => {
+          audio.onended = resolve;
+          audio.onerror = resolve;
+          audio.play().catch(resolve);
+        });
+        URL.revokeObjectURL(url);
+        this.currentAudio = null;
+      },
+
+      stopSpeaking() {
+        this.ttsCancelled = true;
+        if (this.currentAudio) {
+          try { this.currentAudio.pause(); this.currentAudio.src = ""; } catch {}
+          this.currentAudio = null;
+        }
+        if ("speechSynthesis" in window) {
+          try { window.speechSynthesis.cancel(); } catch {}
+        }
+      },
+
+      async speakText(text, onDone = null) {
+        this.stopSpeaking();
+        if (!this.autoSpeak || !text) { if (onDone) onDone(); return; }
+        this.ttsCancelled = false;
+        try {
+          const blob = (text === this.WAKE_GREETING && this.cachedGreetingBlob)
+            ? this.cachedGreetingBlob
+            : await this.fetchTtsBlob(text);
+          await this.playAudioBlob(blob);
+        } catch {}
+        if (!this.ttsCancelled && onDone) onDone();
+      },
+
+      // Toggle Controls
+      toggleWakeMode() {
+        this.unlockAudio();
+        this.wakeEnabled = !this.wakeEnabled;
+        const btn = document.getElementById("btn-wake");
+        btn.classList.toggle("active", this.wakeEnabled);
+        btn.textContent = this.wakeEnabled ? "🎙️ Hey Mipu: BẬT" : "🎙️ Hey Mipu: TẮT";
+        if (this.wakeEnabled) {
+          this.toggleWakeLock(true);
+          this.playTone([523, 784]);
+          this.vibrate(30);
+          this.enterStandby();
+        } else {
+          this.stopRecognition();
+          this.setState("idle");
+        }
+      },
+
+      toggleContinuous() {
+        this.continuousMode = !this.continuousMode;
+        const btn = document.getElementById("btn-cont");
+        btn.classList.toggle("active", this.continuousMode);
+        btn.textContent = this.continuousMode ? "♾️ Liên tục: BẬT" : "♾️ Liên tục: TẮT";
+      },
+
+      toggleSpeak() {
+        this.autoSpeak = !this.autoSpeak;
+        if (!this.autoSpeak) this.stopSpeaking();
+        const btn = document.getElementById("btn-speak");
+        btn.classList.toggle("active", this.autoSpeak);
+        btn.textContent = this.autoSpeak ? "🔊 Giọng nữ: BẬT" : "🔇 Giọng nữ: TẮT";
+      },
+
+      handleOrbTap() {
+        this.unlockAudio();
+        this.vibrate(25);
+        if (this.state === "speaking" || this.state === "thinking") {
+          this.stopSpeaking();
+          this.startListening();
+        } else if (this.state === "listening") {
+          if (this.activeTranscript.trim()) {
+            this.submitQuery(this.activeTranscript.trim());
+          } else {
+            this.stopRecognition();
+            if (this.wakeEnabled) this.enterStandby(); else this.setState("idle");
+          }
+        } else {
+          this.playTone([523, 784]);
+          this.startListening();
+        }
+      },
+
+      clearTimers() {
+        clearTimeout(this.silenceTimer); this.silenceTimer = null;
+        clearTimeout(this.noSpeechTimer); this.noSpeechTimer = null;
+        clearTimeout(this.restartTimer); this.restartTimer = null;
+      },
+
+      stopRecognition() {
+        this.clearTimers();
+        if (this.recognition) {
+          this.ignoreNextEnd = true;
+          try {
+            this.recognition.onresult = null;
+            this.recognition.onerror = null;
+            this.recognition.onend = null;
+            this.recognition.abort();
+          } catch {}
+          this.recognition = null;
+        }
+      },
+
+      enterStandby() {
+        this.stopSpeaking();
+        this.activeTranscript = "";
+        this.setState("standby");
+        this.startRec();
+      },
+
+      startListening() {
+        this.stopSpeaking();
+        this.activeTranscript = "";
+        document.getElementById("live-heard").textContent = "Đang nghe chủ nhân nói...";
+        this.setState("listening");
+        this.startRec();
+        // Generous 3-minute continuous listen timeout on Android!
+        const waitMs = this.continuousMode ? 180000 : 15000;
+        this.noSpeechTimer = setTimeout(() => {
+          if (this.state === "listening" && !this.activeTranscript.trim()) {
+            if (this.wakeEnabled) this.enterStandby(); else { this.stopRecognition(); this.setState("idle"); }
+          }
+        }, waitMs);
+      },
+
+      extractWake(raw) {
+        if (!raw) return { ok: false, cmd: "" };
+        if (this.standaloneWakeRegex.test(raw)) return { ok: true, cmd: "" };
+        for (const rx of this.wakeRegexList) {
+          const m = raw.match(rx);
+          if (m) {
+            const after = raw.slice((m.index || 0) + m[0].length).replace(/^[\s,.:;!?-]+/, "").trim();
+            return { ok: true, cmd: after };
+          }
+        }
+        return { ok: false, cmd: "" };
+      },
+
+      startRec() {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) {
+          document.getElementById("live-heard").textContent = "Trình duyệt chưa hỗ trợ mic — hãy mở bằng Google Chrome trên Android!";
+          return;
+        }
+        if (this.state !== "standby" && this.state !== "listening") return;
+        this.stopRecognition();
+        this.ignoreNextEnd = false;
+
+        try {
+          const rec = new SR();
+          rec.lang = "vi-VN";
+          rec.continuous = true;
+          rec.interimResults = true;
+          rec.maxAlternatives = 5;
+
+          rec.onresult = (ev) => {
+            let finalSeg = "", interimSeg = "";
+            const alts = [];
+            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+              const r = ev.results[i];
+              const t = (r[0]?.transcript || "").trim();
+              if (r.isFinal) finalSeg += (finalSeg ? " " : "") + t;
+              else interimSeg += (interimSeg ? " " : "") + t;
+              for (let j = 0; j < r.length; j++) {
+                const at = (r[j]?.transcript || "").trim();
+                if (at) alts.push(at);
+              }
+            }
+            const combined = (finalSeg + " " + interimSeg).trim();
+            if (!combined) return;
+
+            if (this.state === "standby") {
+              document.getElementById("live-heard").textContent = `Nghe: "${combined}"`;
+              for (const cand of [combined, ...alts]) {
+                const w = this.extractWake(cand);
+                if (w.ok) {
+                  this.vibrate([30, 40, 30]);
+                  this.playTone([523, 784]);
+                  if (w.cmd && w.cmd.length >= 2) {
+                    this.stopRecognition();
+                    this.submitQuery(w.cmd);
+                  } else {
+                    this.stopRecognition();
+                    this.appendMsg("user", "Hey Mipu");
+                    this.appendMsg("mipu", this.WAKE_GREETING);
+                    this.speakText(this.WAKE_GREETING, () => this.startListening());
+                  }
+                  return;
+                }
+              }
+              return;
+            }
+
+            if (this.state === "listening") {
+              clearTimeout(this.noSpeechTimer);
+              let full = "";
+              for (let i = 0; i < ev.results.length; i++) {
+                full += (full ? " " : "") + (ev.results[i][0]?.transcript || "").trim();
+              }
+              full = full.trim();
+              if (this.standaloneWakeRegex.test(full)) {
+                document.getElementById("live-heard").textContent = `"${full}"`;
+                clearTimeout(this.silenceTimer);
+                this.silenceTimer = setTimeout(() => {
+                  if (this.state === "listening" && !this.activeTranscript) {
+                    this.stopRecognition();
+                    this.appendMsg("mipu", this.WAKE_GREETING);
+                    this.speakText(this.WAKE_GREETING, () => this.startListening());
+                  }
+                }, 650);
+                return;
+              }
+              const w = this.extractWake(full);
+              const cleaned = (w.ok && w.cmd) ? w.cmd : full;
+              this.activeTranscript = cleaned;
+              document.getElementById("live-heard").textContent = `"${cleaned}"`;
+              clearTimeout(this.silenceTimer);
+              this.silenceTimer = setTimeout(() => {
+                if (this.state === "listening" && this.activeTranscript.trim()) {
+                  this.submitQuery(this.activeTranscript.trim());
+                }
+              }, interimSeg ? 1350 : 850);
+            }
+          };
+
+          rec.onerror = (e) => {
+            if (e.error === "not-allowed") {
+              this.wakeEnabled = false;
+              this.setState("idle");
+              document.getElementById("live-heard").textContent = "Hãy bấm biểu tượng ổ khóa trên Chrome và Cho phép Micro nhé!";
+            }
+          };
+
+          rec.onend = () => {
+            if (this.ignoreNextEnd) return;
+            if (this.state === "listening" && this.activeTranscript.trim()) {
+              this.submitQuery(this.activeTranscript.trim());
+              return;
+            }
+            if (this.state === "standby" || this.state === "listening") {
+              this.restartTimer = setTimeout(() => {
+                if (this.state === "standby" || this.state === "listening") this.startRec();
+              }, 240);
+            }
+          };
+
+          this.recognition = rec;
+          rec.start();
+        } catch {}
+      },
+
+      // Native Android App Launcher (Realme C53 & Xiaomi Redmi Pad 2 9.7)
+      openAndroidApp(appOrId, searchQuery = "") {
+        const app = typeof appOrId === "string"
+          ? this.androidApps.find(a => a.id === appOrId)
+          : appOrId;
+        if (!app) return false;
+        const isAndroid = /Android/i.test(navigator.userAgent || "");
+        if (searchQuery && app.searchWeb) {
+          window.open(app.searchWeb + encodeURIComponent(searchQuery), "_blank", "noopener");
+          return true;
+        }
+        if (isAndroid && app.intent) {
+          // Android Chrome resolves intent:// directly to installed APK (Zalo, TikTok, YouTube, Facebook...)
+          window.location.href = app.intent;
+          if (app.web) {
+            setTimeout(() => {
+              if (document.visibilityState === "visible") {
+                window.open(app.web, "_blank", "noopener");
+              }
+            }, 1200);
+          }
+          return true;
+        }
+        if (app.web) {
+          window.open(app.web, "_blank", "noopener");
+          return true;
+        }
+        return false;
+      },
+
+      tryLocalAndroidCommand(text) {
+        const low = text.toLowerCase().trim();
+
+        // Goodbye / pause continuous chat
+        if (/(?:tạm\s+biệt|thôi\s+nhé|thôi\s+nha|dừng\s+nói\s+chuyện|nghỉ\s+đi|im\s+lặng\s+đi)/i.test(low)) {
+          return { handled: true, endChat: true, reply: "Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ." };
+        }
+
+        // Direct phone call ("gọi 09...", "gọi điện cho ...")
+        const telM = low.match(/(?:gọi\s+điện(?:\s+cho)?|gọi\s+số)\s+([0-9\s.+]{8,15})/);
+        if (telM) {
+          const phone = telM[1].replace(/\s+/g, "");
+          window.location.href = `tel:${phone}`;
+          return { handled: true, reply: `Dạ em đang mở cuộc gọi tới số ${phone} cho chủ nhân ạ!` };
+        }
+
+        // Direct YouTube video playback on Android
+        const ytM = low.match(/(?:phát\s+video|mở\s+video|xem\s+video|phát\s+nhạc|mở\s+bài|nghe\s+bài|karaoke)\s+(.+)$/i);
+        if (ytM && !/tik\s*tok|tích\s+tốc/i.test(low)) {
+          const q = ytM[1].replace(/\s+(?:cho\s+tôi|giúp\s+tôi|trên\s+youtube|đi|nhé|nha)$/i, "").trim();
+          const ytApp = this.androidApps.find(a => a.id === "youtube");
+          this.openAndroidApp(ytApp, q);
+          return { handled: true, reply: `Dạ em đã mở YouTube phát ${q} cho chủ nhân rồi ạ! Chủ nhân muốn em tìm thêm bài nào nữa không ạ?` };
+        }
+
+        // Open ANY Android App ("mở Zalo", "vào TikTok", "bật Camera", or standalone "Zalo")
+        const openM = low.match(/^(?:(?:hãy|giúp\s+tôi|em\s+ơi)\s+)?(?:mở|vào|bật|chạy|xem|lướt)\s+(?:ứng\s+dụng\s+|app\s+)?(.+)$/i);
+        const targetRaw = openM ? openM[1].trim() : (low.split(/\s+/).length <= 2 ? low : "");
+        if (targetRaw) {
+          for (const app of this.androidApps) {
+            for (const k of app.keys) {
+              if (targetRaw === k || targetRaw.startsWith(k + " ")) {
+                const extra = targetRaw.slice(k.length).replace(/^(?:tìm|xem|nghe|chỉ\s+đường)\s+/i, "").trim();
+                this.openAndroidApp(app, extra);
+                return { handled: true, reply: `Dạ em đã mở ${app.name} trên ${this.deviceLabel} rồi ạ! Chủ nhân cần em giúp gì tiếp theo không ạ?` };
+              }
+            }
+          }
+        }
+        return { handled: false };
+      },
+
+      handleTextSubmit(ev) {
+        ev.preventDefault();
+        this.unlockAudio();
+        const inp = document.getElementById("text-input");
+        const q = (inp.value || "").trim();
+        if (!q) return;
+        inp.value = "";
+        this.submitQuery(q);
+      },
+
+      quickAsk(text) {
+        this.unlockAudio();
+        this.submitQuery(text);
+      },
+
+      async submitQuery(prompt) {
+        this.stopRecognition();
+        this.stopSpeaking();
+        this.activeTranscript = "";
+        this.playTone([659], 0.08, 0.06);
+        this.appendMsg("user", prompt);
+
+        // 1. Native Android app & local commands first (0ms!)
+        const local = this.tryLocalAndroidCommand(prompt);
+        if (local.handled) {
+          this.appendMsg("mipu", local.reply);
+          this.history.push({ role: "user", content: prompt }, { role: "assistant", content: local.reply });
+          if (this.history.length > 16) this.history = this.history.slice(-16);
+          await this.speakText(local.reply);
+          if (local.endChat) {
+            if (this.wakeEnabled) this.enterStandby(); else this.setState("idle");
+          } else {
+            this.afterReply();
+          }
+          return;
+        }
+
+        // 2. Real-time SSE Streaming Mipu Chat + Pipelined Cute Female Voice!
+        this.setState("thinking");
+        const mipuBody = this.appendMsg("mipu", "...");
+        let fullText = "";
+        let spokenOffset = 0;
+        const audioQueue = [];
+        let draining = false;
+        let streamEnded = false;
+        let finishResolve = null;
+        this.ttsCancelled = false;
+
+        const drainQueue = async () => {
+          if (draining) return;
+          draining = true;
+          while (audioQueue.length > 0 || !streamEnded) {
+            if (this.ttsCancelled) break;
+            if (!audioQueue.length) {
+              await new Promise(r => setTimeout(r, 35));
+              continue;
+            }
+            const p = audioQueue.shift();
+            try {
+              const blob = await p;
+              if (blob && !this.ttsCancelled) await this.playAudioBlob(blob);
+            } catch {}
+          }
+          draining = false;
+          if (finishResolve) finishResolve();
+        };
+
+        const feedSpeech = (text, isFinal = false) => {
+          if (!this.autoSpeak || this.ttsCancelled) return;
+          const clean = text.replace(/[*#_`~>]/g, " ").replace(/\s+/g, " ").trim();
+          if (clean.length <= spokenOffset) return;
+          let tail = clean.slice(spokenOffset);
+          while (tail.length) {
+            const m = tail.match(/^([\s\S]*?[.!?\n])(?:\s+|$)/);
+            if (m && m[1].trim().length >= 8) {
+              const seg = m[1].trim();
+              spokenOffset += m[0].length;
+              tail = clean.slice(spokenOffset);
+              audioQueue.push(this.fetchTtsBlob(seg).catch(() => null));
+              drainQueue();
+            } else if (isFinal) {
+              const seg = tail.trim();
+              spokenOffset = clean.length;
+              tail = "";
+              if (seg) {
+                audioQueue.push(this.fetchTtsBlob(seg).catch(() => null));
+                drainQueue();
+              }
+            } else {
+              break;
+            }
+          }
+        };
+
+        try {
+          const res = await fetch("/api/siri/mipu-chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: prompt,
+              history: this.history,
+              device: this.deviceLabel,
+              stream: true
+            })
+          });
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buf = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split("\n\n");
+            buf = lines.pop() || "";
+            for (const line of lines) {
+              if (!line.startsWith("data: ")) continue;
+              try {
+                const obj = JSON.parse(line.slice(6));
+                if (obj.chunk) {
+                  fullText += obj.chunk;
+                  mipuBody.textContent = fullText;
+                  const box = document.getElementById("messages");
+                  box.scrollTop = box.scrollHeight;
+                  feedSpeech(fullText, false);
+                }
+              } catch {}
+            }
+          }
+          if (!fullText) {
+            fullText = "Dạ em chưa nghe rõ lắm, chủ nhân nói lại giúp em nhé?";
+            mipuBody.textContent = fullText;
+          }
+          this.history.push({ role: "user", content: prompt }, { role: "assistant", content: fullText });
+          if (this.history.length > 16) this.history = this.history.slice(-16);
+
+          feedSpeech(fullText, true);
+          streamEnded = true;
+          if (this.autoSpeak && (draining || audioQueue.length > 0)) {
+            await new Promise(resolve => { finishResolve = resolve; drainQueue(); });
+          }
+        } catch (err) {
+          mipuBody.textContent = "Dạ em đang mất kết nối mạng một chút, chủ nhân kiểm tra Wi-Fi/4G giúp em nhé!";
+        }
+        this.afterReply();
+      },
+
+      afterReply() {
+        if (this.continuousMode) {
+          setTimeout(() => {
+            if (this.state !== "listening") this.startListening();
+          }, 220);
+        } else if (this.wakeEnabled) {
+          this.enterStandby();
+        } else {
+          this.setState("idle");
+        }
+      }
+    };
+
+    document.addEventListener("DOMContentLoaded", () => MipuMobile.init());
+  </script>
+</body>
+</html>

@@ -3,10 +3,13 @@ import json
 import re
 import time
 from collections import OrderedDict
+from datetime import datetime, timedelta
 import requests
 from requests.adapters import HTTPAdapter
-from flask import Blueprint, request, jsonify, Response
+from flask import Blueprint, request, jsonify, Response, stream_with_context
 from web_search_service import WebSearchService
+from ai_service import get_ai_provider
+from config import Config
 
 siri_bp = Blueprint("siri_bp", __name__)
 
@@ -591,3 +594,121 @@ def control_system_power():
         return jsonify({"success": False, "error": f"Hành động nguồn không hợp lệ: {action}"}), 400
 
     return handle()
+
+
+# ============================================================
+# STANDALONE MOBILE / TABLET MIPU VOICE CHAT (Realme C53 & Redmi Pad 2 9.7)
+# Works 24/7 on Cloud HTTPS with real-time SSE streaming & zero login friction!
+# ============================================================
+_MIPU_CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
+_MIPU_CREATOR_RE = re.compile(
+    r"(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot|ai\s+này)|"
+    r"(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot).*(?:do\s+ai\s+tạo|được\s+ai\s+tạo|ai\s+tạo\s+ra|người\s+tạo\s+ra.*là\s+ai|cha\s+đẻ.*là\s+ai)|"
+    r"who\s+(?:created|made|built|invented|developed)\s+(?:you|mipu|nexora)|who\s+is\s+your\s+(?:creator|father|maker|author))",
+    re.I,
+)
+
+
+@siri_bp.route("/mipu-chat", methods=["POST"])
+def mipu_mobile_chat():
+    """Low-latency SSE/JSON voice chat endpoint for Mipu Mobile/Tablet PWA (works independently of desktop server!)."""
+    data = request.get_json() or {}
+    prompt = (data.get("message") or "").strip()
+    history = data.get("history") or []
+    device_name = (data.get("device") or "điện thoại Android").strip()[:60]
+    want_stream = bool(data.get("stream", True))
+
+    if not prompt:
+        return jsonify({"success": False, "error": "Thiếu câu hỏi."}), 400
+
+    p_low = prompt.lower()
+
+    # Instant 0ms local answers (Creator / Current Date & Time)
+    instant_answer = None
+    if _MIPU_CREATOR_RE.search(prompt):
+        instant_answer = f"Dạ, {_MIPU_CREATOR_REPLY} Chủ nhân còn muốn hỏi gì về em nữa không ạ?"
+    elif re.search(r"(mấy giờ|bây giờ là mấy|hôm nay.*(thứ mấy|ngày bao nhiêu|ngày mấy|ngày gì)|ngày mai.*(thứ mấy|ngày bao nhiêu|ngày mấy|ngày gì))", p_low):
+        days = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
+        now = datetime.utcnow() + timedelta(hours=7)  # Vietnam GMT+7 even on Cloud Render UTC servers!
+        if "ngày mai" in p_low:
+            dt = now + timedelta(days=1)
+            instant_answer = f"Dạ ngày mai là {days[dt.weekday()]}, ngày {dt.day} tháng {dt.month} năm {dt.year} ạ. Chủ nhân có lịch gì cho ngày mai không ạ?"
+        elif "mấy giờ" in p_low or "bây giờ" in p_low:
+            instant_answer = f"Dạ bây giờ là {now.hour} giờ {now.minute:02d} phút, {days[now.weekday()]} ngày {now.day} tháng {now.month} năm {now.year} ạ. Chủ nhân cần em hẹn giờ hay giúp gì nữa không ạ?"
+        else:
+            instant_answer = f"Dạ hôm nay là {days[now.weekday()]}, ngày {now.day} tháng {now.month} năm {now.year} ạ. Chủ nhân muốn em xem thời tiết hay tin tức hôm nay không ạ?"
+
+    if instant_answer:
+        if not want_stream:
+            return jsonify({"success": True, "reply": instant_answer, "citations": []})
+        def _gen_instant():
+            yield f"data: {json.dumps({'chunk': instant_answer}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'done': True, 'reply': instant_answer, 'citations': []}, ensure_ascii=False)}\n\n"
+        return Response(stream_with_context(_gen_instant()), mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    # Fast live Google/Web search when needed
+    web_ctx, web_cits = "", []
+    try:
+        force_web = bool(re.search(
+            r"(tra google|tìm trên google|tìm kiếm|google|giá vàng|tỷ giá|tin tức|hôm nay|mới nhất|"
+            r"chủ tịch|thủ tướng|tổng bí thư|tổng thống|lãnh đạo|thời sự|kết quả|xổ số|giá xăng|giá đô)",
+            p_low,
+        ))
+        search_q = prompt
+        if re.search(r"(chủ tịch nước|thủ tướng|tổng bí thư)", p_low) and not re.search(r"(việt nam|mỹ|trung quốc|nga|pháp|nhật|hàn)", p_low):
+            search_q = f"{prompt} Việt Nam"
+        web_ctx, web_cits = WebSearchService.build_web_context(search_q, force=force_web, fast_mode=True)
+    except Exception:
+        pass
+
+    now_vn = datetime.utcnow() + timedelta(hours=7)
+    days_vi = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
+    now_str = f"{now_vn.hour} giờ {now_vn.minute:02d} phút, {days_vi[now_vn.weekday()]} ngày {now_vn.day} tháng {now_vn.month} năm {now_vn.year}"
+
+    sys_prompt = (
+        f"Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép, lanh lợi của NEXORA AI đang chạy trực tiếp trên {device_name}. "
+        f"Thời gian hiện tại ở Việt Nam là {now_str}. "
+        "Hãy xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. "
+        "Bám sát ngữ cảnh các câu trước trong cuộc trò chuyện nếu chủ nhân hỏi nối tiếp. "
+        "Trả lời THẲNG VÀO CÂU HỎI, cực ngắn gọn mượt mà (1 đến 2 câu ngắn, dễ nghe khi đọc thành tiếng), "
+        "KHÔNG dùng markdown, tiêu đề hay gạch đầu dòng. "
+        "TƯƠNG TÁC CHỦ ĐỘNG: Sau khi trả lời xong, hãy linh hoạt hỏi lại chủ nhân 1 câu hỏi nối tiếp thật ngắn gọn, dễ thương và liên quan đến chủ đề đang nói "
+        "(thay đổi tự nhiên, không lặp lại máy móc). "
+        f"THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, hãy luôn trả lời: \"{_MIPU_CREATOR_REPLY}\""
+    )
+    if web_ctx:
+        sys_prompt += "\n\n" + web_ctx
+
+    # Clean & bound client-supplied multi-turn history (last 16 messages)
+    clean_msgs = []
+    for item in history[-16:]:
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant") and item.get("content"):
+            clean_msgs.append({"role": item["role"], "content": str(item["content"])[:500]})
+    clean_msgs.append({"role": "user", "content": prompt})
+
+    provider = get_ai_provider("gemini")
+
+    if not want_stream:
+        try:
+            parts = list(provider.stream_generate(clean_msgs, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=200))
+            answer = "".join(parts).strip() or "Dạ em chưa nghe rõ, chủ nhân hỏi lại giúp em nhé?"
+            return jsonify({"success": True, "reply": answer, "citations": web_cits})
+        except Exception as e:
+            return jsonify({"success": False, "error": f"Lỗi AI: {str(e)}"}), 502
+
+    def _gen_sse():
+        acc = []
+        if web_cits:
+            yield f"data: {json.dumps({'citations': web_cits[:4]}, ensure_ascii=False)}\n\n"
+        try:
+            for ch in provider.stream_generate(clean_msgs, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=200):
+                acc.append(ch)
+                yield f"data: {json.dumps({'chunk': ch}, ensure_ascii=False)}\n\n"
+            full_text = "".join(acc).strip() or "Dạ em chưa nghe rõ, chủ nhân nói lại giúp em nhé?"
+            yield f"data: {json.dumps({'done': True, 'reply': full_text}, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            err_msg = "Dạ hiện đường truyền AI hơi bận, chủ nhân thử lại sau một chút giúp em nhé!"
+            yield f"data: {json.dumps({'chunk': err_msg, 'error': str(e)}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'done': True, 'reply': err_msg}, ensure_ascii=False)}\n\n"
+
+    return Response(stream_with_context(_gen_sse()), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

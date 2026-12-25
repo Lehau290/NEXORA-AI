@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NEXORA AI – Multi AI Agents Platform</title>
   <meta name="description" content="Nền tảng AI Agents chuyên nghiệp - One Platform. Multiple AI Agents. Infinite Possibilities.">
+  <meta name="theme-color" content="#7C5CFC">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/images/mipu-icon-192.png">
+  <link rel="apple-touch-icon" href="/static/images/mipu-icon-512.png">
 
   <!-- Preconnect to external CDNs & YouTube for faster first paint & video startup -->
   <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
@@ -1483,6 +1488,28 @@
           </div>
         </div>
 
+        <!-- Mobile & Tablet Integration Card: Realme C53 & Xiaomi Redmi Pad 2 9.7 -->
+        <div class="p-5 rounded-3xl bg-gradient-to-br from-[#151923] via-[#171c2e] to-[#111827] border border-[#22D3EE]/35">
+          <div class="flex flex-col md:flex-row items-center gap-5">
+            <div class="flex-shrink-0 p-2.5 rounded-2xl bg-white shadow-lg shadow-cyan-500/20">
+              <img src="https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=6&data=https%3A%2F%2Fnexora-ai-sprb.onrender.com%2Fmipu" alt="QR Cài Mipu cho Realme C53 và Redmi Pad 2" width="144" height="144" loading="lazy" class="rounded-lg block">
+            </div>
+            <div class="flex-1 space-y-2 text-center md:text-left">
+              <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-400/30">
+                <span>📱 ANDROID APP (PWA) • CHẠY ĐỘC LẬP 24/7 KỂ CẢ KHI TẮT PC</span>
+              </div>
+              <h3 class="text-base font-extrabold text-white">Tích Hợp Mipu Vào Realme C53 &amp; Xiaomi Redmi Pad 2 9.7</h3>
+              <p class="text-xs text-slate-300 leading-relaxed">
+                Quét mã QR bằng Camera (hoặc mở link bên dưới trên <b>Google Chrome</b> của <b>Realme C53</b> và <b>Xiaomi Redmi Pad 2 9.7</b>) → bấm nút <b>📲 Cài App</b> (hoặc <b>⋮ → Thêm vào màn hình chính</b>). Mipu sẽ xuất hiện thành ứng dụng độc lập, mở được Zalo/TikTok/YouTube/Facebook/Maps và trò chuyện liên tục ngay cả khi tắt server máy tính!
+              </p>
+              <div class="flex flex-wrap justify-center md:justify-start gap-2 pt-1">
+                <a href="/mipu" target="_blank" rel="noopener" class="px-4 py-2 rounded-xl bg-gradient-to-r from-[#7C5CFC] to-[#22D3EE] text-white text-xs font-bold shadow-md">🚀 Mở Giao Diện Mipu Mobile/Tablet</a>
+                <button type="button" onclick="navigator.clipboard?.writeText('https://nexora-ai-sprb.onrender.com/mipu').then(()=>showToast('Đã copy link cài Mipu cho Realme C53 & Redmi Pad 2!','success'))" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/10 text-cyan-200 text-xs font-bold">📋 Copy Link Cloud 24/7</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Row 1: Smart Home + Entertainment & Shortcuts -->
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <!-- 5. Smart Home Hub -->
@@ -2050,6 +2077,7 @@
   <script src="static/js/splash.js" defer></script>
   <script src="static/js/harness_os.js" defer></script>
   <script src="static/js/app.js" defer></script>
+  <script>if ("serviceWorker" in navigator) { window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {})); }</script>
 </body>
 </html>
 

@@ -42,7 +42,7 @@ const VoiceAssistant = {
     /(?:^|[\s,.;!?])(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|mi[\s-]*pô|miphu|mi[\s-]*phu|meepo|meepoo|meebo|meep|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|máy[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|b[íì][\s-]*bô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora|trợ\s*lý)(?:[\s,.:;!?]+|$)/i,
     /(?:^|[\s,.;!?])(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|miphu|meepo|meebo|midu|mi[\s-]*du|miku|mitu|miu|mimi|mibu|mibo|máy[\s-]*bo|mi[\s-]*buồn|bibo|bi[\s-]*bo|bibu|b[íì][\s-]*bô|bidu|vivo|vi\s*vo|nexora|trợ\s*lý)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)/i,
     /(?:^|[\s,.;!?])(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|mi[\s-]*pô|miphu|mi[\s-]*phu|meepo|meepoo|meebo|meep|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|máy[\s-]*bo|mi[\s-]*buồn|bipu|bi[\s-]*pu|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|bibô|b[íì][\s-]*bô|bidu|mepu|my[\s-]*pu|hey\s*mipu|hey\s*nexora)(?:[\s,.:;!?]+|$)/i,
-    /^\s*(?:vivo|vi\s*vo)\s*[,.:;!?]*\s*$/i
+    /^\s*(?:vivo|vi\s*vo)(?:\s+(?:mở|bật|tắt|dừng|phát|xem|tìm)\b.*|[\s,.:;!?]*$)/i
   ],
 
   standaloneWakeRegex: /^\s*(?:(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)\s*)?(?:mipu|mipoo|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|mi[\s-]*pô|miphu|mi[\s-]*phu|meepo|meepoo|meebo|meep|midu|mi[\s-]*du|miku|mitu|minu|misu|mivu|miu|mimi|baby[\s-]*boo|mini[\s-]*world|mibu|mi[\s-]*bu|mibo|mi[\s-]*bo|máy[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|b[íì][\s-]*bô|bidu|vipu|vibu|mepu|my[\s-]*pu|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:\s*(?:ơi|à|nhé|nha))?\s*[,.:;!?]*\s*$/i,
@@ -164,7 +164,7 @@ const VoiceAssistant = {
           audio.preservesPitch = false;
           audio.mozPreservesPitch = false;
           audio.webkitPreservesPitch = false;
-          audio.playbackRate = 1.1;
+          audio.playbackRate = 1.12;
         } else {
           audio.preservesPitch = true;
           audio.playbackRate = 1.03;
@@ -1021,7 +1021,7 @@ const VoiceAssistant = {
               audio.preservesPitch = false;
               audio.mozPreservesPitch = false;
               audio.webkitPreservesPitch = false;
-              audio.playbackRate = 1.1;
+              audio.playbackRate = 1.12;
             } else {
               audio.preservesPitch = true;
               audio.playbackRate = 1.03;
@@ -1253,7 +1253,7 @@ const VoiceAssistant = {
             audio.preservesPitch = false;
             audio.mozPreservesPitch = false;
             audio.webkitPreservesPitch = false;
-            audio.playbackRate = 1.1;
+            audio.playbackRate = 1.12;
           } else {
             audio.preservesPitch = true;
             audio.playbackRate = 1.03;

@@ -38,13 +38,14 @@ import sounddevice as sd
 import speech_recognition as sr
 
 from config import Config
-from ai_service import get_ai_provider
+from ai_service import get_ai_provider, _HTTP_SESSION
 from web_search_service import WebSearchService
 from routes.siri_routes import _synthesize_google_female_tts, _SIRI_SESSION, WMO_WEATHER_VI, CITY_ALIASES, fetch_youtube_videos
 from system_power import (
     sleep_pc, shutdown_pc, restart_pc, cancel_shutdown,
     wake_screen, send_wol_magic_packet, schedule_wake_timer, get_local_network_info
 )
+import windows_apps
 
 LOG_FILE = BASE_DIR / "siri_daemon.log"
 # Persist voice cache inside project folder so it survives Windows reboots & works immediately at startup
@@ -88,7 +89,7 @@ WAKE_PATTERNS = [
     re.compile(rf"(?:^|[\s,.;!?]){_WAKE_PREFIX}\s*(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
     re.compile(rf"(?:^|[\s,.;!?])(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora)\s*(?:ơi|à|nhé|nha)(?:[\s,.:;!?]+|$)", re.I),
     re.compile(rf"(?:^|[\s,.;!?]){_MIPU_TOKEN}(?:[\s,.:;!?]+|$)", re.I),
-    re.compile(r"^\s*(?:vivo|vi\s*vo)\s*[,.:;!?]*\s*$", re.I),
+    re.compile(r"^\s*(?:vivo|vi\s*vo)(?:\s+(?:mở|bật|tắt|dừng|phát|xem|tìm|vào|chạy|cho|hãy|giúp|tăng|giảm|hôm\s+nay|mấy\s+giờ|thời\s+tiết|ngủ|sleep)\b.*|[\s,.:;!?]*$)", re.I),
 ]
 
 STANDALONE_WAKE = re.compile(
@@ -142,13 +143,13 @@ def _mci(cmd: str) -> str:
     return buf.value
 
 
-def play_mp3_file(mp3_path: Path, cute_speed: int = 1090):
-    """Play MP3 natively on Windows via winmm MCI with subtle cute female brightness."""
+def play_mp3_file(mp3_path: Path, cute_speed: int = 1115):
+    """Play MP3 natively on Windows via winmm MCI with crisp cute female brightness."""
     alias = f"nexora_{int(time.time() * 1000) % 100000}"
     path_str = str(mp3_path.resolve())
     try:
         _mci(f'open "{path_str}" type mpegvideo alias {alias}')
-        # Subtle +9% cute female voice speed/brightness (1000 = normal)
+        # Subtle +11.5% cute female voice brightness & snappy cadence (1000 = normal)
         if cute_speed and cute_speed != 1000:
             _mci(f"set {alias} speed {cute_speed}")
         _mci(f"play {alias} wait")
@@ -240,7 +241,7 @@ class StreamingVoiceSpeaker:
                 mp3_path, is_temp = item.result(timeout=10.0)
                 if mp3_path and mp3_path.exists():
                     try:
-                        play_mp3_file(mp3_path, cute_speed=1090)
+                        play_mp3_file(mp3_path, cute_speed=1115)
                     finally:
                         if is_temp:
                             try:
@@ -264,7 +265,7 @@ def speak_female(text: str, use_cached_greeting: bool = False):
         return
 
     if use_cached_greeting and GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
-        play_mp3_file(GREETING_MP3, cute_speed=1090)
+        play_mp3_file(GREETING_MP3, cute_speed=1115)
         return
 
     try:
@@ -273,7 +274,7 @@ def speak_female(text: str, use_cached_greeting: bool = False):
             mp3_path, is_temp = _fetch_tts_to_file(sentences[0])
             if mp3_path and mp3_path.exists():
                 try:
-                    play_mp3_file(mp3_path, cute_speed=1090)
+                    play_mp3_file(mp3_path, cute_speed=1115)
                 finally:
                     if is_temp:
                         try:
@@ -301,7 +302,9 @@ def preload_greeting():
         except Exception as e:
             log(f"Chưa preload được câu chào: {e}")
 
-    # Pre-warm common control confirmations in background thread (with boot-time network retry)
+    # Pre-warm TLS connections + common control confirmations + Windows app index in background
+    windows_apps.warmup_index_async()
+
     def _prewarm_common():
         # Wait up to 45s on fresh Windows boot for Wi-Fi/Ethernet to come online
         for _ in range(15):
@@ -310,6 +313,16 @@ def preload_greeting():
                 break
             except Exception:
                 time.sleep(3)
+
+        # Warm up HTTPS keep-alive TLS sockets to Gemini & Google TTS so the very first turn has 0ms TLS lag!
+        for sess, url in [
+            (_HTTP_SESSION, "https://generativelanguage.googleapis.com/"),
+            (_SIRI_SESSION, "https://translate.google.com/"),
+        ]:
+            try:
+                sess.head(url, timeout=3)
+            except Exception:
+                pass
 
         if not (GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000):
             try:
@@ -333,6 +346,7 @@ def preload_greeting():
             "Dạ em đã bật sáng và đánh thức máy tính cho chủ nhân rồi ạ!",
             "Dạ em đã mở TikTok cho chủ nhân lướt rồi ạ!",
             "Dạ em đã đóng TikTok cho chủ nhân rồi ạ!",
+            "Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ.",
         ]
         for phrase in common_phrases:
             try:
@@ -352,6 +366,9 @@ def extract_wake_word(text: str):
         return False, ""
     if STANDALONE_WAKE.match(text):
         return True, ""
+    m_vivo = re.match(r"^\s*(?:vivo|vi\s*vo)\s+((?:mở|bật|tắt|dừng|phát|xem|tìm|vào|chạy|cho|hãy|giúp|tăng|giảm|hôm\s+nay|mấy\s+giờ|thời\s+tiết|ngủ|sleep)\b.*)$", text, re.I)
+    if m_vivo:
+        return True, m_vivo.group(1).strip(" ,.:;!?-")
     for pat in WAKE_PATTERNS:
         m = pat.search(text)
         if m:
@@ -497,12 +514,17 @@ DIRECT_MEDIA_CONTROL_RE = re.compile(
     r"^\s*(?:(?:hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi)\s+)*"
     r"(?:hủy\s+tắt\s+m[áấ]y|đừng\s+tắt\s+m[áấ]y|b[ậặ]t\s+m[áấ]y|mở\s+m[áấ]y|đánh\s+thức\s+m[áấ]y|b[ậặ]t\s+màn\s+hình|"
     r"(?:mở|xem|lướt|vào|bật|tắt|đóng)\s+(?:tik\s*tok|tích\s+tốc|tít\s+tốc)|tik\s*tok|tích\s+tốc|tít\s+tốc|"
-    r"tắt\s+video|đóng\s+video|tắt\s+youtube|dừng\s+video|tạm\s+dừng\s+video|tiếp\s+tục\s+video|"
+    r"tắt\s+video|đóng\s+video|tắt\s+youtube|tắt\s+phát\s+video|dừng\s+video|dừng\s+phát(?:\s+video|\s+nhạc)?|tạm\s+dừng\s+video|tiếp\s+tục\s+video|"
     r"tắt\s+nhạc|dừng\s+nhạc|tạm\s+dừng\s+nhạc|"
     r"(?:tăng|giảm|hạ|chỉnh|đặt|giá)\s+âm\s+lư[ợơo]ng(?:\s+(?:lên|xuống|thêm|về|mức|tối\s+đa|một\s+nửa|\d{1,3}\s*%?)){0,3}|"
     r"(?:vặn|mở|cho)\s+(?:to|nhỏ|lớn|bé)(?:\s+(?:lên|xuống|lại|hơn))?|"
     r"tắt\s+tiếng|tắt\s+loa|mở\s+tiếng|bật\s+tiếng)"
     r"(?:\s+(?:đi|nhé|nha|lên|xuống|lại|ngay|giúp\s+tôi|cho\s+tôi|hộ\s+tôi))*\s*[.!?]*\s*$",
+    re.I,
+)
+
+DIRECT_OPEN_APP_RE = re.compile(
+    r"^\s*(?:mở|bật)\s+(?:ứng\s+dụng\s+|phần\s+mềm\s+|app\s+)?([a-zA-ZÀ-ỹ0-9.\s]{2,28})\s*[.!?]*\s*$",
     re.I,
 )
 
@@ -539,6 +561,14 @@ POLITE_PREFIX_RE = re.compile(
     r"^(?:(?:bây\s+giờ|hiện\s+tại|hãy|giúp\s+tôi|cho\s+tôi|em\s+ơi|mipu\s+ơi|mi\s*pu\s+ơi|làm\s+ơn|thử|bạn\s+hãy|vui\s+lòng)\s+)+",
     re.I,
 )
+
+
+def _short_spoken_title(title: str, max_len: int = 42) -> str:
+    """Trim verbose YouTube suffixes (| Official MV, [4K], etc.) so Mipu speaks snappily in ~2.5s."""
+    t = re.sub(r"\s*[\|\[(\-–—].*$", "", (title or "").strip()).strip()
+    if len(t) < 4:
+        t = (title or "").strip()
+    return (t[:max_len].rsplit(" ", 1)[0] if len(t) > max_len and " " in t[:max_len] else t[:max_len]).strip()
 
 
 def _clean_media_query(raw_query: str) -> str:
@@ -677,13 +707,13 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         action = media_ctrl("close_tiktok") if media_ctrl else close_youtube_tab_or_stop_media(("tiktok",))
         return "Dạ em đã đóng TikTok cho chủ nhân rồi ạ!"
 
-    if re.search(r"(tắt\s+video|đóng\s+video|tắt\s+youtube|đóng\s+youtube|tắt\s+nhạc|dừng\s+hẳn\s+video|tắt\s+trình\s+phát|stop\s+video|close\s+video)", p):
+    if re.search(r"(tắt\s+video|đóng\s+video|tắt\s+youtube|đóng\s+youtube|tắt\s+phát\s+video|tắt\s+nhạc|dừng\s+hẳn\s+video|tắt\s+trình\s+phát|stop\s+video|close\s+video)", p):
         action = media_ctrl("close_video") if media_ctrl else close_youtube_tab_or_stop_media()
         if action == "closed_tab":
             return "Dạ em đã tự động tắt và đóng video YouTube cho chủ nhân rồi ạ!"
         return "Dạ em đã dừng phát video cho chủ nhân rồi ạ!"
 
-    if re.search(r"(tạm\s+dừng\s+(?:video|nhạc|phát)|dừng\s+(?:video|nhạc|phát)|pause\s+(?:video|music))", p):
+    if re.search(r"(tạm\s+dừng\s+(?:video|nhạc|phát)|dừng\s+phát(?:\s+video|\s+nhạc)?|dừng\s+(?:video|nhạc|phát)|pause\s+(?:video|music))", p):
         if media_ctrl:
             media_ctrl("pause_video")
         else:
@@ -814,9 +844,10 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         q = _clean_media_query(q)
         if q:
             found_direct, title, _ = open_youtube_video_directly(q, opener=open_fn)
+            short_t = _short_spoken_title(title)
             if found_direct:
-                return f"Dạ em đã mở phát trực tiếp video {title} trên YouTube cho chủ nhân xem rồi ạ!"
-            return f"Dạ em đã mở tìm kiếm YouTube cho {title} rồi ạ!"
+                return f"Dạ em đã mở phát trực tiếp video {short_t} trên YouTube ngay ạ!"
+            return f"Dạ em đã mở tìm kiếm YouTube cho {short_t} rồi ạ!"
 
         open_fn(get_nexora_web_url("/#/siri"))
         return "Dạ em đã mở trình phát nhạc trực tuyến NEXORA AI cho chủ nhân ạ!"
@@ -827,11 +858,12 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         yt_q = _clean_media_query(yt_direct_m.group(1) or "")
         if yt_q:
             found_direct, title, _ = open_youtube_video_directly(yt_q, opener=open_fn)
+            short_t = _short_spoken_title(title)
             if found_direct:
-                return f"Dạ em đã mở phát trực tiếp video {title} trên YouTube cho chủ nhân rồi ạ!"
-            return f"Dạ em đã mở YouTube tìm {title} cho chủ nhân ạ!"
+                return f"Dạ em đã mở phát trực tiếp video {short_t} trên YouTube ngay ạ!"
+            return f"Dạ em đã mở YouTube tìm {short_t} cho chủ nhân ạ!"
         open_fn("https://www.youtube.com")
-        return "Dạ em đã mở YouTube cho chủ nhân rồi ạ."
+        return "Dạ em đã mở YouTube cho chủ nhân rồi ạ. Chủ nhân muốn xem gì để em tìm giúp nhé?"
 
     # 5.7 TikTok direct open & search ("TikTok", "mở TikTok", "lướt TikTok", "xem TikTok", "TikTok <từ khóa>", "tìm <từ khóa> trên TikTok")
     if re.search(r"(tik\s*tok|tích\s+tốc|tít\s+tốc)", p):
@@ -850,37 +882,60 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         open_fn("https://www.tiktok.com")
         return "Dạ em đã mở TikTok cho chủ nhân lướt rồi ạ!"
 
-    # 6. Open Apps / Websites directly on Windows
-    if re.match(r"^(mở|vào|bật|khởi chạy)\s+", p):
-        apps = [
-            (["nexora", "web ai", "trang web"], "NEXORA AI", get_nexora_web_url(""), None),
-            (["youtube", "du túp", "yêu túp"], "YouTube", "https://www.youtube.com", "youtube_direct"),
-            (["facebook", "fb"], "Facebook", "https://www.facebook.com", None),
-            (["zalo"], "Zalo", "https://chat.zalo.me", None),
-            (["tiktok"], "TikTok", "https://www.tiktok.com", None),
-            (["gmail", "email"], "Gmail", "https://mail.google.com", None),
-            (["google maps", "bản đồ"], "Google Maps", "https://maps.google.com", None),
-            (["google"], "Google", "https://www.google.com", "https://www.google.com/search?q="),
-            (["spotify"], "Spotify", "https://open.spotify.com", None),
-            (["máy tính", "calculator"], "Máy tính Windows", "calc.exe", None),
+    # 6. Universal Windows App & Website Launcher (opens ALL installed Start Menu / Store UWP / System / Web apps!)
+    open_verb_m = re.match(r"^(?:mở|vào|bật|chạy|khởi\s+chạy|khởi\s+động|open|launch)\s+(.+)$", norm_cmd, re.I)
+    if open_verb_m:
+        raw_target = open_verb_m.group(1).strip()
+        # Handle "mở youtube tìm ...", "mở google tìm ...", "mở spotify tìm ...", "mở shopee tìm ..."
+        yt_sub = re.match(r"^(?:youtube|du\s*túp|yêu\s*túp)\s+(?:tìm|nghe|xem|phát|mở\s+bài|bài)\s+(.+)$", raw_target, re.I)
+        if yt_sub:
+            found_direct, title, _ = open_youtube_video_directly(yt_sub.group(1), opener=open_fn)
+            short_t = _short_spoken_title(title)
+            if found_direct:
+                return f"Dạ em đã mở phát trực tiếp video {short_t} trên YouTube ngay ạ!"
+            return f"Dạ em đã mở YouTube tìm {short_t} cho chủ nhân ạ!"
+
+        search_sites = [
+            (r"^(?:google|gú\s*gồ)\s+(?:tìm(?:\s+kiếm)?|tra(?:\s+cứu)?)\s+(.+)$", "Google", "https://www.google.com/search?q="),
+            (r"^(?:google\s+maps|bản\s+đồ|maps)\s+(?:tìm|chỉ\s+đường(?:\s+đến|\s+tới)?)\s+(.+)$", "Google Maps", "https://www.google.com/maps/search/"),
+            (r"^(?:shopee|sóp\s*pi)\s+(?:tìm(?:\s+kiếm)?|mua)\s+(.+)$", "Shopee", "https://shopee.vn/search?keyword="),
+            (r"^(?:spotify)\s+(?:tìm|nghe|phát)\s+(.+)$", "Spotify", "https://open.spotify.com/search/"),
         ]
-        for keys, name, url, search_url in apps:
-            if any(k in p for k in keys):
-                if url == "calc.exe":
-                    os.system("start calc.exe")
-                    return "Dạ em đã mở ứng dụng Máy tính cho chủ nhân ạ."
-                if search_url == "youtube_direct":
-                    sm = re.search(r"(?:tìm|nghe|xem|phát|mở\s+bài|bài)\s+(.+)$", norm_cmd, re.I)
-                    if sm:
-                        found_direct, title, _ = open_youtube_video_directly(sm.group(1), opener=open_fn)
-                        if found_direct:
-                            return f"Dạ em đã mở phát trực tiếp video {title} trên YouTube cho chủ nhân rồi ạ!"
-                target = url
-                sm = re.search(r"(?:tìm|nghe|xem|phát)\s+(.+)$", norm_cmd, re.I)
-                if sm and search_url and search_url != "youtube_direct":
-                    target = search_url + urllib.parse.quote(sm.group(1).strip())
-                open_fn(target)
-                return f"Dạ em đã mở {name} cho chủ nhân rồi ạ."
+        for s_pat, s_name, s_url in search_sites:
+            sm = re.match(s_pat, raw_target, re.I)
+            if sm:
+                q_part = sm.group(1).strip(" ,.:;!?-")
+                open_fn(s_url + urllib.parse.quote(q_part))
+                return f"Dạ em đã mở {s_name} tìm {q_part} cho chủ nhân rồi ạ! Chủ nhân cần em làm gì thêm nữa không ạ?"
+
+        launched, app_name, app_kind = windows_apps.launch_app(
+            raw_target,
+            allow_web_fallback=True,
+            opener=opener,
+            nexora_url_fn=get_nexora_web_url,
+        )
+        if launched:
+            log(f"[Universal App Launch] {raw_target} -> {app_name} ({app_kind})")
+            return f"Dạ em đã mở {app_name} cho chủ nhân rồi ạ! Chủ nhân cần em mở thêm ứng dụng nào hay giúp gì nữa không ạ?"
+
+        # Friendly fallback: if user asked to open a specific domain/web name (e.g. "mở vnexpress.net")
+        if re.match(r"^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:/.*)?$", raw_target):
+            open_fn(f"https://{raw_target}")
+            return f"Dạ em đã mở trang {raw_target} cho chủ nhân rồi ạ!"
+
+    # 6.5 Standalone app name during conversation (e.g. user wakes Mipu and simply says "Zalo", "Facebook", "Excel", "Cài đặt", "Camera")
+    if len(norm_cmd.split()) <= 3 and not re.search(r"(là gì|ở đâu|như thế nào|tại sao|bao nhiêu|mấy giờ|ngày gì|thời tiết|ai là)", p):
+        matched_app = windows_apps.find_app(norm_cmd, allow_web_fallback=True, nexora_url_fn=get_nexora_web_url)
+        if matched_app:
+            launched, app_name, app_kind = windows_apps.launch_app(
+                norm_cmd,
+                allow_web_fallback=True,
+                opener=opener,
+                nexora_url_fn=get_nexora_web_url,
+            )
+            if launched:
+                log(f"[Standalone App Launch] {norm_cmd} -> {app_name} ({app_kind})")
+                return f"Dạ em đã mở {app_name} cho chủ nhân rồi ạ! Chủ nhân muốn em giúp gì tiếp theo không ạ?"
 
     # 7. Real-time fast Google/Web Search + Streaming Google Gemini -> Real-time Pipelined Voice Speech!
     web_ctx = ""
@@ -902,17 +957,19 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
     _now_str = f"{_now.hour} giờ {_now.minute:02d} phút, {_days_vi[_now.weekday()]} ngày {_now.day} tháng {_now.month} năm {_now.year}"
 
     sys_prompt = (
-        "Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép, nói chuyện tự nhiên của nền tảng NEXORA AI. "
+        "Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép, lanh lợi và trò chuyện cực kỳ tự nhiên của NEXORA AI. "
         f"Thời gian hiện tại là {_now_str}. "
         "Hãy xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. "
         "Hãy bám sát ngữ cảnh những câu hỏi liền trước trong cuộc trò chuyện nếu chủ nhân đang hỏi nối tiếp "
         "(ví dụ vừa hỏi hôm nay ngày mấy rồi hỏi tiếp 'là ngày lễ gì' hoặc 'giải thích thêm đi'). "
-        "Trả lời THẲNG VÀO CÂU HỎI, thật ngắn gọn mượt mà (1 đến 3 câu ngắn, dễ nghe khi đọc thành tiếng), "
+        "Trả lời THẲNG VÀO CÂU HỎI, thật nhanh gọn mượt mà (1 đến 2 câu ngắn, dễ nghe khi đọc thành tiếng), "
         "KHÔNG dùng tiêu đề dài dòng, danh sách gạch đầu dòng hay ký hiệu markdown. "
+        "TƯƠNG TÁC CHỦ ĐỘNG: Sau khi trả lời xong, hãy linh hoạt hỏi lại chủ nhân 1 câu hỏi nối tiếp thật ngắn gọn, tự nhiên và liên quan đến chủ đề đang nói "
+        "(ví dụ gợi ý giải thích sâu hơn, hỏi sở thích/tâm trạng chủ nhân, hoặc hỏi chủ nhân muốn em mở ứng dụng hay làm gì tiếp theo — thay đổi cách hỏi tự nhiên, không lặp lại máy móc). "
         "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
         "hãy luôn trả lời: \"Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006.\" "
-        "QUY TẮC TRUNG THỰC TUYỆT ĐỐI: KHÔNG BAO GIỜ bịa hoặc nói dối rằng em 'đang phát nhạc/video' hay 'đã mở ứng dụng' "
-        "khi câu hỏi không đi qua trình điều khiển hệ thống; nếu chủ nhân muốn mở video/bài hát, hãy hướng dẫn chủ nhân nói rõ 'Mở video [tên bài]' hoặc 'Mở bài [tên bài]'."
+        "QUY TẮC TRUNG THỰC TUYỆT ĐỐI: KHÔNG BAO GIỜ bịa rằng em 'đang phát nhạc/video' hay 'đã mở ứng dụng' "
+        "khi yêu cầu không đi qua trình điều khiển; nếu chủ nhân muốn mở ứng dụng/video chưa rõ tên, hãy hỏi lại tên ứng dụng hoặc bài hát chủ nhân muốn mở."
     )
     if web_ctx:
         sys_prompt += "\n\n" + web_ctx
@@ -923,23 +980,34 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         parts = []
         speaker = StreamingVoiceSpeaker() if stream_speak else None
         sent_buf = ""
+        first_chunk_sent = False
 
-        for chunk in provider.stream_generate(messages, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=240):
+        for chunk in provider.stream_generate(messages, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=200):
             parts.append(chunk)
             if speaker:
                 sent_buf += chunk
-                # Flush each complete sentence IMMEDIATELY to TTS so Mipu starts talking in ~1s!
+                # Ultra-low-latency TTS flush: start speaking clause #1 in ~0.8s while Gemini finishes streaming!
                 while True:
                     m = re.search(r"^(.*?[.!?\n])(?:\s+|$)", sent_buf, re.S)
-                    if m and len(m.group(1).strip()) >= 12:
+                    if m and len(m.group(1).strip()) >= 8:
                         speaker.enqueue(m.group(1).strip())
                         sent_buf = sent_buf[m.end():].lstrip()
-                    elif len(sent_buf) >= 150:
-                        cut = sent_buf.rfind(" ", 0, 150)
+                        first_chunk_sent = True
+                    elif not first_chunk_sent:
+                        mc = re.search(r"^(.*?[,;:])(?:\s+|$)", sent_buf, re.S)
+                        if mc and len(mc.group(1).strip()) >= 26:
+                            speaker.enqueue(mc.group(1).strip())
+                            sent_buf = sent_buf[mc.end():].lstrip()
+                            first_chunk_sent = True
+                        else:
+                            break
+                    elif len(sent_buf) >= 140:
+                        cut = sent_buf.rfind(" ", 0, 140)
                         if cut < 40:
-                            cut = 150
+                            cut = 140
                         speaker.enqueue(sent_buf[:cut].strip())
                         sent_buf = sent_buf[cut:].lstrip()
+                        first_chunk_sent = True
                     else:
                         break
 
@@ -1207,7 +1275,7 @@ def main():
                 heard = listener.listen_once(
                     wait_timeout=wait_slice,
                     max_phrase_sec=12.0,
-                    silence_stop_sec=1.0,
+                    silence_stop_sec=0.78,
                     sensitive=True,
                 )
                 # Real Sleep detection ONLY if listen_once wall time jumped > 28s beyond max possible listen time!
@@ -1283,7 +1351,7 @@ def main():
             alts = listener.listen_once(
                 wait_timeout=15.0,
                 max_phrase_sec=6.0,
-                silence_stop_sec=0.78,
+                silence_stop_sec=0.62,
                 return_alternatives=True,
                 sensitive=False,
             )
@@ -1297,12 +1365,31 @@ def main():
             heard = alts[0]
             log(f"[Nghe được]: {heard}" + (f" (khác: {', '.join(alts[1:3])})" if len(alts) > 1 else ""))
 
-            # Hands-free direct commands (tắt video, giảm/tăng âm lượng, TikTok, hủy tắt máy...)
+            # Hands-free direct commands (tắt/dừng video, giảm/tăng âm lượng, TikTok, hủy tắt máy...)
             direct_hit = next((a for a in alts if DIRECT_MEDIA_CONTROL_RE.match(a)), None)
             if direct_hit:
                 log(f"[Lệnh nhanh không cần Hey Mipu]: {direct_hit}")
-                play_chime(659, 880, 55, 70)
+                play_chime(659, 880, 50, 65)
                 _run_and_speak(direct_hit)
+                time.sleep(0.22)
+                continue
+
+            # Hands-free direct "Mở <ứng dụng có thật>" in standby (e.g. "Mở Zalo", "Mở Chrome", "Mở Word", "Mở Cài đặt")
+            direct_app_cmd = None
+            for alt in alts:
+                m_app = DIRECT_OPEN_APP_RE.match(alt)
+                if m_app:
+                    cand_target = m_app.group(1).strip()
+                    if windows_apps.find_app(cand_target, allow_web_fallback=True, nexora_url_fn=get_nexora_web_url):
+                        direct_app_cmd = alt
+                        break
+            if direct_app_cmd:
+                log(f"[Mở ứng dụng nhanh không cần Hey Mipu]: {direct_app_cmd}")
+                play_chime(659, 880, 50, 65)
+                _run_and_speak(direct_app_cmd)
+                in_conversation = True
+                conv_last_activity = time.time()
+                play_chime(587, 740, 50, 65)
                 time.sleep(0.22)
                 continue
 

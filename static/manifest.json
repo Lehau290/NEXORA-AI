@@ -1,0 +1,43 @@
+{
+  "name": "Mipu AI — NEXORA Voice Assistant",
+  "short_name": "Mipu AI",
+  "description": "Trợ lý giọng nói Mipu AI nữ đáng yêu của NEXORA — hỗ trợ điện thoại Realme C53, máy tính bảng Xiaomi Redmi Pad 2 9.7 và PC 24/7.",
+  "start_url": "/mipu",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090B11",
+  "theme_color": "#7C5CFC",
+  "lang": "vi",
+  "categories": ["productivity", "utilities", "lifestyle"],
+  "icons": [
+    {
+      "src": "/static/images/mipu-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/images/mipu-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Gọi Mipu ngay",
+      "short_name": "Hey Mipu",
+      "description": "Mở ngay trợ lý giọng nói Mipu và lắng nghe",
+      "url": "/mipu?autostart=1",
+      "icons": [{ "src": "/static/images/mipu-icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "NEXORA AI Studio",
+      "short_name": "NEXORA",
+      "description": "Mở giao diện đầy đủ NEXORA AI Multi-Agent",
+      "url": "/#/chat",
+      "icons": [{ "src": "/static/images/mipu-icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
