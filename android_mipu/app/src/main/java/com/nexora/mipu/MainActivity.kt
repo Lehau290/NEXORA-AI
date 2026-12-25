@@ -45,12 +45,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var volSeekBar: SeekBar
     private lateinit var toggleBtn: Button
     private lateinit var speakerRouteBtn: Button
+    private lateinit var overlayBtn: Button
     private lateinit var batteryBtn: Button
     private lateinit var sensitiveBtn: Button
     private lateinit var unlimitedBtn: Button
+    private lateinit var appCountTv: TextView
     private lateinit var logTv: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var textInput: EditText
+    private lateinit var appLauncher: MipuAppLauncher
 
     private val stateListener: () -> Unit = {
         runOnUiThread { refreshUi() }
@@ -85,6 +88,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        appLauncher = MipuAppLauncher(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#080A12"))
@@ -278,18 +282,60 @@ class MainActivity : AppCompatActivity() {
             bottomMargin = dp(6)
         })
 
-        // 5. Realme / Xiaomi Background Keep-Alive Row
+        // 5. Realme / Xiaomi Background Keep-Alive & Overlay (Open Apps from Background!) Row
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            weightSum = 2f
+            weightSum = 3f
         }
+        overlayBtn = makeSmallBtn("🪟 Quyền mở App ngầm") { requestOverlayPermission() }
         batteryBtn = makeSmallBtn("🔋 Tắt tiết kiệm pin") { requestIgnoreBatteryOptimization() }
-        val autostartBtn = makeSmallBtn("🚀 Tự chạy (Realme/Xiaomi)") { openAutostartSettings() }
-        row2.addView(batteryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) })
+        val autostartBtn = makeSmallBtn("🚀 Tự chạy / Cửa sổ nền") { openAutostartSettings() }
+        row2.addView(overlayBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        row2.addView(batteryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         row2.addView(autostartBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
+
+        // 5.5 Quick Phone App Launcher Test Bar (shows total indexed Android apps!)
+        val quickAppsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#111626", 16, "#24304C")
+            setPadding(dp(10), dp(7), dp(10), dp(8))
+        }
+        appCountTv = TextView(this).apply {
+            text = "📱 Đang quét tất cả ứng dụng trên máy..."
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#A78BFA"))
+            setPadding(0, 0, 0, dp(5))
+        }
+        quickAppsBox.addView(appCountTv)
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 5f
+        }
+        listOf("Zalo" to "💬 Zalo", "TikTok" to "🎵 TikTok", "YouTube" to "▶️ YT", "Facebook" to "📘 FB", "Camera" to "📸 Cam").forEachIndexed { idx, (target, label) ->
+            val b = makeSmallBtn(label) {
+                val res = appLauncher.launchApp(target)
+                if (!res.opened) {
+                    Toast.makeText(this, "Không tìm thấy $target trên máy", Toast.LENGTH_SHORT).show()
+                }
+            }
+            quickRow.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx < 4) marginEnd = dp(4)
+            })
+        }
+        quickAppsBox.addView(quickRow)
+        root.addView(quickAppsBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
+        Thread {
+            val count = appLauncher.getIndexedCount()
+            runOnUiThread {
+                appCountTv.text = "📱 Đã nhận diện $count ứng dụng — nói \"Mở [tên app]\" bất cứ lúc nào!"
+            }
+        }.start()
 
         // 6. Live Mipu Activity Log Box
         val logContainer = LinearLayout(this).apply {
@@ -404,6 +450,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestOverlayPermission() {
+        try {
+            if (Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "✅ Đã bật quyền mở App từ nền rồi! Mipu có thể mở Zalo/TikTok/YouTube bất cứ lúc nào!", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            startActivity(intent)
+            Toast.makeText(this, "Hãy bật 'Cho phép hiển thị trên ứng dụng khác' cho Mipu AI để mở app khi chạy ngầm!", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            openAppDetailsSettings()
+        }
+    }
+
     private fun requestIgnoreBatteryOptimization() {
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -420,6 +480,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openAutostartSettings() {
+        // On Xiaomi HyperOS/MIUI, open App Permissions editor first so user can enable BOTH Autostart & Background Pop-up!
+        if (Build.MANUFACTURER.equals("xiaomi", true) || Build.MANUFACTURER.equals("redmi", true)) {
+            try {
+                val miuiPerm = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                    putExtra("extra_pkgname", packageName)
+                }
+                startActivity(miuiPerm)
+                Toast.makeText(this, "Xiaomi: Hãy bật 'Hiển thị cửa sổ bật lên khi chạy nền' & 'Tự khởi chạy' cho Mipu AI!", Toast.LENGTH_LONG).show()
+                return
+            } catch (_: Exception) {}
+        }
         val oemIntents = listOf(
             Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
             Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
@@ -467,6 +539,9 @@ class MainActivity : AppCompatActivity() {
         unlimitedBtn.text = if (MipuStateBus.alwaysChatMode) "♾️ Liên tục: MÃI" else "♾️ Liên tục: 3p"
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         batteryBtn.text = if (pm.isIgnoringBatteryOptimizations(packageName)) "✅ Pin: Không giới hạn" else "🔋 Tắt tiết kiệm pin"
+        val hasOverlay = try { Settings.canDrawOverlays(this) } catch (_: Exception) { false }
+        overlayBtn.text = if (hasOverlay) "✅ Mở App ngầm: BẬT" else "🪟 Bật mở App ngầm"
+        overlayBtn.background = if (hasOverlay) roundedBg("#064E3B", 13, "#10B981") else roundedBg("#78350F", 13, "#F59E0B")
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
