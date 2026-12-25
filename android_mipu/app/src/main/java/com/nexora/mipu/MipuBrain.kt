@@ -26,7 +26,8 @@ class MipuBrain(
     private val appLauncher: MipuAppLauncher,
     private val voicePlayer: MipuVoicePlayer,
     private val alarmManager: MipuAlarmManager,
-    private val contactCaller: MipuContactCaller
+    private val contactCaller: MipuContactCaller,
+    private val locationWeather: MipuLocationWeather
 ) {
     companion object {
         const val CLOUD_BASE_URL = "https://nexora-ai-sprb.onrender.com"
@@ -83,6 +84,9 @@ class MipuBrain(
     private val directShortcutRegex = Regex(
         "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi)\\s+)*" +
         "(?:bật\\s+đèn\\s+pin|tắt\\s+đèn\\s+pin|" +
+        "về\\s+màn\\s+hình\\s+chính|chụp\\s+(?:ảnh\\s+)?màn\\s+hình|khóa\\s+màn\\s+hình|quay\\s+lại|" +
+        "(?:cập\\s+nhật\\s+)?vị\\s+trí(?:\\s+hiện\\s+tại)?|tôi\\s+đang\\s+ở\\s+đâu|" +
+        "thời\\s+tiết(?:\\s+hôm\\s+nay|\\s+hiện\\s+tại)?|" +
         "(?:đặt|hẹn)\\s+(?:giờ\\s+)?báo\\s+thức.*|hẹn\\s+giờ\\s+\\d+.*|hủy\\s+báo\\s+thức|xóa\\s+báo\\s+thức|tắt\\s+báo\\s+thức|" +
         "(?:mở|xem|lướt|vào|bật)\\s+(?:tik\\s*tok|tích\\s+tốc|tít\\s+tốc)|" +
         "(?:tăng|giảm|hạ|chỉnh|đặt)\\s+âm\\s+lư[ợơo]ng(?:\\s+(?:lên|xuống|thêm|về|mức|\\d{1,3}\\s*%?)){0,3}|" +
@@ -246,13 +250,68 @@ class MipuBrain(
             }
         }
 
-        // 2.8 Direct Live Weather from Open-Meteo (ZERO NEXORA server required!)
-        if (Regex("(thời\\s+tiết|trời\\s+có\\s+mưa|nhiệt\\s+độ\\s+ngoài\\s+trời)").containsMatchIn(low)) {
-            val cityM = Regex("(?:ở|tại)\\s+([a-zA-ZÀ-ỹ0-9.\\s]+?)(?:\\s+(?:hôm\\s+nay|bây\\s+giờ|thế\\s+nào|không|\\?)|$)", RegexOption.IGNORE_CASE).find(norm)
-            val city = cityM?.groupValues?.get(1)?.trim() ?: "TP.HCM"
-            val rep = fetchDirectWeather(city)
+        // 2.7 Hands-free Global Phone Actions via MipuAutoOpenService (Home, Back, Screenshot, Lock Screen, Notifications)
+        if (Regex("(về\\s+màn\\s+hình\\s+chính|ra\\s+màn\\s+hình\\s+chính)").containsMatchIn(low)) {
+            val ok = MipuAutoOpenService.goHome()
+            val rep = if (ok) "Dạ em đã đưa về màn hình chính rồi ạ!" else "Chủ nhân bấm nút Cấp Đủ Quyền Tự Động trong Mipu AI và bật Trợ năng Mipu để em về màn hình chính tự động nhé!"
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("^\\s*(?:quay\\s+lại|trở\\s+lại)\\s*$").containsMatchIn(low)) {
+            val ok = MipuAutoOpenService.goBack()
+            val rep = if (ok) "Dạ em đã quay lại trang trước ạ." else "Chủ nhân bật Trợ năng Mipu để em thao tác quay lại tự động nhé!"
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(chụp\\s+(?:ảnh\\s+)?màn\\s+hình|screenshot)").containsMatchIn(low)) {
+            val ok = MipuAutoOpenService.takeScreenshot()
+            val rep = if (ok) "Dạ em đã chụp ảnh màn hình cho chủ nhân rồi ạ!" else "Chủ nhân bật Trợ năng Mipu trong mục Cấp Đủ Quyền để em chụp màn hình tự động nhé!"
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(khóa\\s+màn\\s+hình|tắt\\s+màn\\s+hình)").containsMatchIn(low)) {
+            val ok = MipuAutoOpenService.lockScreen()
+            val rep = if (ok) "Dạ em khóa màn hình ngay cho chủ nhân ạ." else "Chủ nhân bật Trợ năng Mipu trong mục Cấp Đủ Quyền để em khóa màn hình tự động nhé!"
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, ok)
+        }
+
+        // 2.8 Live GPS/Network Current Location & Address Update ("Tôi đang ở đâu", "Cập nhật vị trí hiện tại")
+        if (Regex("(tôi\\s+đang\\s+ở\\s+đâu|đang\\s+ở\\s+đâu|vị\\s+trí\\s+hiện\\s+tại|cập\\s+nhật\\s+vị\\s+trí|địa\\s+chỉ\\s+hiện\\s+tại|định\\s+vị\\s+tôi)").containsMatchIn(low)) {
+            val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
+            val rep = if (loc != null) {
+                val wxPart = if (wx != null) " Thời tiết tại đây đang là ${wx.tempC} độ C, ${wx.descriptionVi}, khả năng mưa ${wx.rainChance} phần trăm ạ." else ""
+                val tip = if (loc.source == "IP" && !locationWeather.hasLocationPermission()) " (Để định vị chính xác từng con đường, chủ nhân nhớ cấp quyền Vị trí GPS trong Mipu AI nhé!)" else ""
+                "Dạ vị trí hiện tại của chủ nhân đang ở ${loc.displayAddress}.$wxPart$tip Chủ nhân có muốn em mở bản đồ chỉ đường đi đâu không ạ?"
+            } else {
+                "Dạ em chưa lấy được vị trí hiện tại, chủ nhân bật GPS và cấp quyền Vị trí cho Mipu AI giúp em nhé!"
+            }
             recordTurn(raw, rep)
-            MipuStateBus.log("Mipu [Thời tiết]: $rep")
+            MipuStateBus.log("📍 Mipu [Vị trí]: $rep")
+            voicePlayer.speakBlocking(rep)
+            return Pair(rep, false)
+        }
+
+        // 2.9 Live Real-Time Weather at EXACT Current GPS Location (or explicitly named city!) — 0-Server!
+        if (Regex("(thời\\s+tiết|trời\\s+có\\s+mưa|nhiệt\\s+độ\\s+ngoài\\s+trời|trời\\s+(?:hôm\\s+nay|bây\\s+giờ)\\s+thế\\s+nào)").containsMatchIn(low)) {
+            val cityM = Regex("(?:\\bở|(?<!hiện\\s)\\btại)\\s+([a-zA-ZÀ-ỹ0-9.\\s]+?)(?:\\s+(?:hôm\\s+nay|bây\\s+giờ|hiện\\s+tại|thế\\s+nào|không|\\?)|$)", RegexOption.IGNORE_CASE).find(norm)
+            val explicitCity = cityM?.groupValues?.get(1)?.trim()
+                ?.takeIf { !Regex("^(?:đây|chỗ\\s+tôi|vị\\s+trí\\s+hiện\\s+tại|nơi\\s+tôi|thế\\s+nào|ra\\s+sao)$", RegexOption.IGNORE_CASE).matches(it) }
+
+            val rep = if (!explicitCity.isNullOrEmpty()) {
+                val wx = locationWeather.fetchWeatherForCity(explicitCity)
+                if (wx != null) {
+                    "Dạ thời tiết tại ${wx.locationLabel} hiện tại là ${wx.tempC} độ C, cảm giác như ${wx.feelsLikeC} độ, ${wx.descriptionVi}, độ ẩm ${wx.humidity} phần trăm, khả năng mưa ${wx.rainChance} phần trăm ạ! Chủ nhân có kế hoạch ra ngoài hôm nay không ạ?"
+                } else {
+                    "Dạ em chưa tra được thời tiết tại $explicitCity lúc này, chủ nhân thử lại sau một chút nhé!"
+                }
+            } else {
+                val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
+                if (wx != null) {
+                    val where = loc?.displayAddress ?: wx.locationLabel
+                    "Dạ tại $where nơi chủ nhân đang ở, thời tiết hiện tại là ${wx.tempC} độ C, cảm giác ${wx.feelsLikeC} độ, ${wx.descriptionVi}, độ ẩm ${wx.humidity} phần trăm, khả năng mưa ${wx.rainChance} phần trăm, nhiệt độ hôm nay từ ${wx.tempMinC} đến ${wx.tempMaxC} độ ạ! Chủ nhân có cần em nhắc mang áo mưa hay tìm gì thêm không ạ?"
+                } else {
+                    "Dạ em chưa lấy được dữ liệu thời tiết hiện tại, chủ nhân kiểm tra mạng giúp em nhé!"
+                }
+            }
+            recordTurn(raw, rep)
+            MipuStateBus.log("⛅ Mipu [Thời tiết]: $rep")
             voicePlayer.speakBlocking(rep)
             return Pair(rep, false)
         }
@@ -530,6 +589,8 @@ class MipuBrain(
         val sysPrompt = buildString {
             append("Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép, lanh lợi của NEXORA AI đang chạy độc lập trực tiếp trên $deviceLabel. ")
             append("Thời gian hiện tại ở Việt Nam là $nowStr. ")
+            val locSummary = locationWeather.getLocationContextSummary()
+            if (locSummary.isNotEmpty()) append("$locSummary ")
             append("Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch hội thoại liền trước. ")
             append("Trả lời THẲNG VÀO CÂU HỎI thật ngắn gọn mượt mà (1 đến 2 câu ngắn dễ nghe), KHÔNG dùng markdown. ")
             append("Sau khi trả lời xong, linh hoạt hỏi lại chủ nhân 1 câu hỏi nối tiếp thật ngắn gọn, dễ thương và liên quan đến chủ đề đang nói. ")

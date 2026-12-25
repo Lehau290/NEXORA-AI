@@ -17,6 +17,8 @@ object MipuStateBus {
     @Volatile var audioDeviceInfo: String = "🎙️ Micro máy • 🔊 Loa ngoài"
     @Volatile var nextAlarmText: String = "Chưa đặt báo thức"
     @Volatile var isAlarmActive: Boolean = false
+    @Volatile var currentLocationText: String = "📍 Đang định vị..."
+    @Volatile var currentWeatherText: String = "⛅ Đang cập nhật thời tiết..."
 
     private val logs = ArrayList<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()

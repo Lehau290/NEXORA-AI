@@ -62,6 +62,7 @@ class MipuBackgroundService : Service() {
     private lateinit var appLauncher: MipuAppLauncher
     private lateinit var alarmManager: MipuAlarmManager
     private lateinit var contactCaller: MipuContactCaller
+    private lateinit var locationWeather: MipuLocationWeather
     private lateinit var brain: MipuBrain
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -87,7 +88,8 @@ class MipuBackgroundService : Service() {
         appLauncher = MipuAppLauncher(this)
         alarmManager = MipuAlarmManager(this)
         contactCaller = MipuContactCaller(this)
-        brain = MipuBrain(this, appLauncher, voicePlayer, alarmManager, contactCaller)
+        locationWeather = MipuLocationWeather(this)
+        brain = MipuBrain(this, appLauncher, voicePlayer, alarmManager, contactCaller, locationWeather)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -466,10 +468,14 @@ class MipuBackgroundService : Service() {
         Thread { contactCaller.loadContacts(true) }.start()
         alarmManager.syncNextAlarmDisplay()
 
-        // Keep Render Cloud permanently warm (0s cold start!) every 9 min even when PC & local server are OFF!
+        // Keep Render Cloud permanently warm (0s cold start!) & auto-refresh live GPS location + weather every 20 min!
         Thread({
+            var tick = 0
             while (running) {
                 try {
+                    if (tick % 2 == 0) {
+                        locationWeather.refreshLocationAndWeather(forceLocation = (tick == 0))
+                    }
                     val conn = (java.net.URL("${MipuBrain.CLOUD_BASE_URL}/api/health").openConnection() as java.net.HttpURLConnection).apply {
                         connectTimeout = 6000
                         readTimeout = 8000
@@ -477,6 +483,7 @@ class MipuBackgroundService : Service() {
                     conn.responseCode
                     conn.disconnect()
                 } catch (_: Exception) {}
+                tick++
                 try { Thread.sleep(540_000L) } catch (_: InterruptedException) { break }
             }
         }, "MipuCloudKeepAlive").start()

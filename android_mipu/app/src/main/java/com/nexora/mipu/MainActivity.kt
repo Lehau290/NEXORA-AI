@@ -43,12 +43,14 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusTv: TextView
+    private lateinit var locationWeatherTv: TextView
     private lateinit var audioRouteTv: TextView
     private lateinit var micMeterBar: ProgressBar
     private lateinit var micLevelTv: TextView
     private lateinit var volLabelTv: TextView
     private lateinit var volSeekBar: SeekBar
     private lateinit var toggleBtn: Button
+    private lateinit var autoPermWizardBtn: Button
     private lateinit var speakerRouteBtn: Button
     private lateinit var overlayBtn: Button
     private lateinit var callPermBtn: Button
@@ -66,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var appLauncher: MipuAppLauncher
     private lateinit var alarmMgr: MipuAlarmManager
     private lateinit var contactCaller: MipuContactCaller
+    private lateinit var locationWeather: MipuLocationWeather
 
     private val stateListener: () -> Unit = {
         runOnUiThread { refreshUi() }
@@ -107,6 +110,7 @@ class MainActivity : AppCompatActivity() {
         appLauncher = MipuAppLauncher(this)
         alarmMgr = MipuAlarmManager(this)
         contactCaller = MipuContactCaller(this)
+        locationWeather = MipuLocationWeather(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#080A12"))
@@ -149,21 +153,56 @@ class MainActivity : AppCompatActivity() {
         header.addView(avatar)
         header.addView(headerText)
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(10)
+            bottomMargin = dp(8)
         })
 
-        // 2. Master 24/7 Background Start/Stop Button
+        // 1.5 Live GPS Location & Real-Time Weather Banner + 1-Tap Refresh
+        val locCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg("#0F1A2C", 16, "#1E40AF")
+            setPadding(dp(11), dp(8), dp(10), dp(8))
+        }
+        locationWeatherTv = TextView(this).apply {
+            text = "${MipuStateBus.currentLocationText}\n${MipuStateBus.currentWeatherText}"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#BAE6FD"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val refreshLocBtn = makeSmallBtn("🔄 Vị trí") { refreshLiveLocationNow() }
+        locCard.addView(locationWeatherTv)
+        locCard.addView(refreshLocBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(locCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        })
+
+        // 2. Master 24/7 Background Start/Stop Button + 1-Tap Full Auto-Open Permission Wizard!
         toggleBtn = Button(this).apply {
             text = "🎙️ BẬT MIPU CHẠY NGẦM 24/7"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = gradientBg("#7C5CFC", "#22D3EE", 18)
-            setPadding(dp(14), dp(13), dp(14), dp(13))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { handleMasterToggle() }
         }
         root.addView(toggleBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(10)
+            bottomMargin = dp(6)
+        })
+
+        autoPermWizardBtn = Button(this).apply {
+            text = "⚡ CẤP ĐỦ QUYỀN MỞ APP TỰ ĐỘNG (1 LẦN)"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = gradientBg("#D97706", "#EA580C", 16)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { runAutoPermissionWizard() }
+        }
+        root.addView(autoPermWizardBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
         })
 
         // 3. Dedicated Phone Microphone & Speaker Hardware Control Card!
@@ -483,6 +522,81 @@ class MainActivity : AppCompatActivity() {
         MipuStateBus.addListener(stateListener)
         MipuStateBus.addLevelListener(levelListener)
         refreshUi()
+        refreshLiveLocationNow(silent = true)
+    }
+
+    private fun refreshLiveLocationNow(silent: Boolean = false) {
+        if (!silent) {
+            MipuStateBus.currentLocationText = "📍 Đang cập nhật GPS & địa chỉ hiện tại..."
+            refreshUi()
+        }
+        Thread {
+            val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
+            runOnUiThread {
+                refreshUi()
+                if (!silent) {
+                    val msg = if (loc != null && wx != null) {
+                        "📍 ${loc.shortCity} • ${wx.tempC}°C ${wx.descriptionVi}"
+                    } else if (loc != null) {
+                        "📍 Đã cập nhật vị trí: ${loc.displayAddress}"
+                    } else {
+                        "Hãy cấp quyền Vị trí GPS để Mipu định vị chính xác nhất!"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    /** One-tap guided wizard: grants ALL missing permissions in exact order so Mipu opens apps 100% automatically! */
+    private fun runAutoPermissionWizard() {
+        // Step 1: Request ALL Android runtime permissions together in ONE prompt chain
+        val missingRuntime = ArrayList<String>()
+        if (!hasMicPermission()) missingRuntime.add(Manifest.permission.RECORD_AUDIO)
+        if (!locationWeather.hasLocationPermission()) {
+            missingRuntime.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            missingRuntime.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (!contactCaller.hasContactsPermission()) missingRuntime.add(Manifest.permission.READ_CONTACTS)
+        if (!contactCaller.hasCallPermission()) missingRuntime.add(Manifest.permission.CALL_PHONE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missingRuntime.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (missingRuntime.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missingRuntime.toTypedArray(), 1003)
+            return
+        }
+
+        // Step 2: SYSTEM_ALERT_WINDOW (Display over other apps -> required to open apps from background!)
+        val hasOverlay = try { Settings.canDrawOverlays(this) } catch (_: Exception) { true }
+        if (!hasOverlay) {
+            requestOverlayPermission()
+            return
+        }
+
+        // Step 3: Battery Optimization Exemption (keeps Mipu running 24/7 on Realme & Xiaomi!)
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+            requestIgnoreBatteryOptimization()
+            return
+        }
+
+        // Step 4: Accessibility Service (Mipu Auto-Open -> 100% hands-free opening on Android 13-15/HyperOS + Screenshot/Home/Lock!)
+        if (!MipuAutoOpenService.isRunning()) {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(
+                    this,
+                    "Bước cuối: Chọn 'Ứng dụng đã tải xuống' -> bật 'Mipu AI — Mở Ứng Dụng Tự Động' để mở mọi app 100% tự động!",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (_: Exception) {}
+            return
+        }
+
+        Toast.makeText(this, "✅ Tuyệt vời! Mipu đã có ĐỦ 100% quyền mở ứng dụng, gọi điện, định vị GPS & chạy ngầm tự động!", Toast.LENGTH_LONG).show()
     }
 
     private fun makeSmallBtn(label: String, onClick: () -> Unit): Button {
@@ -518,6 +632,10 @@ class MainActivity : AppCompatActivity() {
     private fun requestNeededPermissions() {
         val perms = ArrayList<String>()
         if (!hasMicPermission()) perms.add(Manifest.permission.RECORD_AUDIO)
+        if (!locationWeather.hasLocationPermission()) {
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
         if (!contactCaller.hasContactsPermission()) perms.add(Manifest.permission.READ_CONTACTS)
         if (!contactCaller.hasCallPermission()) perms.add(Manifest.permission.CALL_PHONE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -707,9 +825,16 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == 1001 && hasMicPermission()) {
             ContextCompat.startForegroundService(this, Intent(this, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_START))
         }
+        if (requestCode == 1003) {
+            refreshLiveLocationNow(silent = true)
+            // Continue wizard automatically to next system toggle!
+            runAutoPermissionWizard()
+            return
+        }
         if (requestCode == 1002 || requestCode == 1001) {
             Thread {
                 contactCaller.loadContacts(true)
+                locationWeather.refreshLocationAndWeather(forceLocation = true)
                 runOnUiThread { refreshUi() }
             }.start()
         }
@@ -717,6 +842,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshUi() {
         statusTv.text = MipuStateBus.statusText
+        locationWeatherTv.text = "${MipuStateBus.currentLocationText}\n${MipuStateBus.currentWeatherText}"
         audioRouteTv.text = MipuStateBus.audioDeviceInfo
         if (MipuStateBus.isRunning) {
             toggleBtn.text = "⏹️ ĐANG CHẠY NGẦM 24/7 (BẤM ĐỂ TẠM DỪNG)"
@@ -724,6 +850,22 @@ class MainActivity : AppCompatActivity() {
         } else {
             toggleBtn.text = "🎙️ BẬT MIPU CHẠY NGẦM 24/7"
             toggleBtn.background = gradientBg("#7C5CFC", "#22D3EE", 18)
+        }
+        val pmCheck = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val hasOverlayNow = try { Settings.canDrawOverlays(this) } catch (_: Exception) { false }
+        val hasAutoOpenSvc = MipuAutoOpenService.isRunning()
+        val hasAllCore = hasMicPermission() && locationWeather.hasLocationPermission() &&
+            contactCaller.hasContactsPermission() && contactCaller.hasCallPermission() &&
+            pmCheck.isIgnoringBatteryOptimizations(packageName) && (hasOverlayNow || hasAutoOpenSvc)
+        if (hasAllCore && hasAutoOpenSvc) {
+            autoPermWizardBtn.text = "✅ ĐÃ ĐỦ 100% QUYỀN MỞ APP, GPS & GỌI TỰ ĐỘNG"
+            autoPermWizardBtn.background = gradientBg("#047857", "#0F766E", 16)
+        } else if (hasAllCore) {
+            autoPermWizardBtn.text = "⚡ Bật thêm Trợ năng Mipu (Mở App 100% không bị chặn)"
+            autoPermWizardBtn.background = gradientBg("#0284C7", "#4F46E5", 16)
+        } else {
+            autoPermWizardBtn.text = "⚡ CẤP ĐỦ QUYỀN MỞ APP, GPS & GỌI TỰ ĐỘNG (1 LẦN)"
+            autoPermWizardBtn.background = gradientBg("#D97706", "#EA580C", 16)
         }
         speakerRouteBtn.text = if (MipuStateBus.forceSpeakerphone) "📢 Loa ngoài: BẬT" else "🎧 Loa: Tự động"
         sensitiveBtn.text = if (MipuStateBus.ultraSensitive) "👂 Giọng nhỏ: BẬT" else "👂 Giọng nhỏ: THƯỜNG"

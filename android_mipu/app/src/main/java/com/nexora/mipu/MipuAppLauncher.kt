@@ -200,6 +200,7 @@ class MipuAppLauncher(private val context: Context) {
     }
 
     fun canLaunchFromBackground(): Boolean {
+        if (MipuAutoOpenService.isRunning()) return true
         return try { Settings.canDrawOverlays(context) } catch (_: Exception) { true }
     }
 
@@ -311,6 +312,11 @@ class MipuAppLauncher(private val context: Context) {
                 Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
         )
+        // Priority 1: AccessibilityService launch (100% exempt from Android 13-15 / Realme / HyperOS BAL blocks!)
+        if (MipuAutoOpenService.isRunning() && MipuAutoOpenService.launchActivityGuaranteed(intent)) {
+            return Pair(true, false)
+        }
+
         val hasOverlay = canLaunchFromBackground()
         var launched = false
         try {

@@ -478,36 +478,79 @@ def close_youtube_tab_or_stop_media(site_keywords=("youtube", "tiktok")) -> str:
     return "stopped_media"
 
 
-def fetch_weather_text(city_raw: str) -> str:
-    city_key = city_raw.lower().strip(" .,?!-")
-    search_name = CITY_ALIASES.get(city_key, city_raw or "Ho Chi Minh City")
+_PC_LOC_CACHE = {"ts": 0.0, "data": None}
+
+
+def get_current_pc_location(force_refresh: bool = False):
+    """Detect real-time PC current city & coordinates via HTTPS IP Geolocation (15-min cache)."""
+    now = time.time()
+    if not force_refresh and _PC_LOC_CACHE["data"] and (now - _PC_LOC_CACHE["ts"]) < 900.0:
+        return _PC_LOC_CACHE["data"]
+    for url in ("https://ipwho.is/", "https://ipapi.co/json/"):
+        try:
+            r = _SIRI_SESSION.get(url, headers={"User-Agent": "NEXORA-Mipu/1.7"}, timeout=5)
+            if r.status_code == 200:
+                j = r.json()
+                lat, lon = j.get("latitude"), j.get("longitude")
+                if lat is not None and lon is not None:
+                    city = (j.get("city") or "").strip()
+                    region = (j.get("region") or "").strip()
+                    country = (j.get("country") or j.get("country_name") or "Việt Nam").strip()
+                    parts = [p for p in (city, region, country) if p]
+                    label = ", ".join(dict.fromkeys(parts)) or "Việt Nam"
+                    info = {"lat": float(lat), "lon": float(lon), "label": label, "city": city or region or "TP.HCM"}
+                    _PC_LOC_CACHE["data"] = info
+                    _PC_LOC_CACHE["ts"] = now
+                    return info
+        except Exception:
+            continue
+    return _PC_LOC_CACHE["data"]
+
+
+def fetch_weather_text(city_raw: str = "", use_current_loc: bool = False) -> str:
     try:
-        geo = _SIRI_SESSION.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": search_name, "count": 1, "language": "vi", "format": "json"},
-            timeout=8,
-        ).json()
-        res = (geo.get("results") or [])
-        if res:
-            lat, lon, loc = res[0]["latitude"], res[0]["longitude"], res[0].get("name", city_raw)
-        else:
-            lat, lon, loc = 10.8231, 106.6297, "Thành phố Hồ Chí Minh"
+        lat, lon, loc = None, None, ""
+        if use_current_loc or not (city_raw or "").strip():
+            cur_loc = get_current_pc_location(force_refresh=use_current_loc)
+            if cur_loc:
+                lat, lon, loc = cur_loc["lat"], cur_loc["lon"], cur_loc["label"]
+        if lat is None:
+            city_key = (city_raw or "").lower().strip(" .,?!-")
+            search_name = CITY_ALIASES.get(city_key, city_raw or "Ho Chi Minh City")
+            geo = _SIRI_SESSION.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": search_name, "count": 1, "language": "vi", "format": "json"},
+                timeout=8,
+            ).json()
+            res = (geo.get("results") or [])
+            if res:
+                lat, lon, loc = res[0]["latitude"], res[0]["longitude"], res[0].get("name", city_raw)
+            else:
+                lat, lon, loc = 10.8231, 106.6297, "Thành phố Hồ Chí Minh"
         wx = _SIRI_SESSION.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
                 "latitude": lat,
                 "longitude": lon,
-                "current": "temperature_2m,relative_humidity_2m,weather_code",
-                "daily": "precipitation_probability_max",
+                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code",
+                "daily": "temperature_2m_min,temperature_2m_max,precipitation_probability_max",
                 "timezone": "auto",
                 "forecast_days": 1,
             },
             timeout=8,
         ).json()
         cur = wx.get("current", {})
+        daily = wx.get("daily", {})
         desc, _ = WMO_WEATHER_VI.get(int(cur.get("weather_code", 0)), ("thời tiết ổn định", ""))
-        rain = (wx.get("daily", {}).get("precipitation_probability_max") or [0])[0]
-        return f"Dạ thời tiết tại {loc} hiện tại là {round(cur.get('temperature_2m', 0))} độ C, {desc}, độ ẩm {cur.get('relative_humidity_2m', 0)} phần trăm, khả năng mưa {rain} phần trăm ạ."
+        rain = (daily.get("precipitation_probability_max") or [0])[0]
+        tmin = round((daily.get("temperature_2m_min") or [0])[0])
+        tmax = round((daily.get("temperature_2m_max") or [0])[0])
+        return (
+            f"Dạ tại {loc} hiện tại là {round(cur.get('temperature_2m', 0))} độ C "
+            f"(cảm giác {round(cur.get('apparent_temperature', cur.get('temperature_2m', 0)))} độ), {desc}, "
+            f"độ ẩm {cur.get('relative_humidity_2m', 0)} phần trăm, khả năng mưa {rain} phần trăm, "
+            f"hôm nay dao động từ {tmin} đến {tmax} độ ạ! Chủ nhân có kế hoạch đi đâu hôm nay không ạ?"
+        )
     except Exception:
         return "Dạ em chưa kết nối được máy chủ thời tiết lúc này ạ."
 
@@ -658,11 +701,21 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
             return f"Dạ bây giờ là {now.hour} giờ {now.minute:02d} phút, {days[now.weekday()]} ngày {now.day} tháng {now.month} năm {now.year} ạ."
         return f"Dạ hôm nay là {days[now.weekday()]}, ngày {now.day} tháng {now.month} năm {now.year} ạ."
 
-    # 3. Live Weather
-    if re.search(r"(thời tiết|trời có mưa|nhiệt độ ngoài trời)", p):
-        m = re.search(r"(?:ở|tại)\s+([a-zA-ZÀ-ỹ0-9.\s]+?)(?:\s+(?:hôm nay|bây giờ|thế nào|không|\?)|$)", norm_cmd, re.I)
-        city = m.group(1).strip() if m else "TP.HCM"
-        return fetch_weather_text(city)
+    # 2.8 Current PC Location ("tôi đang ở đâu", "vị trí hiện tại của tôi", "cập nhật vị trí")
+    if re.search(r"(tôi\s+đang\s+ở\s+đâu|đang\s+ở\s+đâu|vị\s+trí\s+hiện\s+tại|cập\s+nhật\s+vị\s+trí|địa\s+chỉ\s+hiện\s+tại)", p):
+        loc_info = get_current_pc_location(force_refresh=True)
+        if loc_info:
+            wx_text = fetch_weather_text("", use_current_loc=False)
+            return f"Dạ vị trí hiện tại của chủ nhân được xác định tại {loc_info['label']} ạ. {wx_text}"
+        return "Dạ em chưa xác định được vị trí mạng lúc này, chủ nhân kiểm tra kết nối Internet giúp em nhé!"
+
+    # 3. Live Weather (auto-uses real current location if no city specified!)
+    if re.search(r"(thời tiết|trời có mưa|nhiệt độ ngoài trời|trời\s+(?:hôm\s+nay|bây\s+giờ)\s+thế\s+nào)", p):
+        m = re.search(r"(?:\bở|(?<!hiện\s)\btại)\s+([a-zA-ZÀ-ỹ0-9.\s]+?)(?:\s+(?:hôm nay|bây giờ|hiện tại|thế nào|không|\?)|$)", norm_cmd, re.I)
+        explicit_city = m.group(1).strip() if m else ""
+        if explicit_city and not re.match(r"^(?:đây|chỗ\s+tôi|vị\s+trí\s+hiện\s+tại|nơi\s+tôi|thế\s+nào|ra\s+sao)$", explicit_city, re.I):
+            return fetch_weather_text(explicit_city, use_current_loc=False)
+        return fetch_weather_text("", use_current_loc=True)
 
     # 4. Windows real system volume control (supports "tăng/giảm âm lượng", "âm lương", "vặn to/nhỏ", "%", mute/unmute)
     if re.search(r"(âm\s+lư[ợơo]ng|volume|vặn\s+(?:to|nhỏ|lớn|bé)|cho\s+(?:to|nhỏ|lớn|bé)|(?:to|lớn)\s+(?:hơn|lên)|(?:nhỏ|bé)\s+(?:lại|hơn|xuống)|tăng\s+(?:tiếng|loa)|giảm\s+(?:tiếng|loa)|hạ\s+(?:tiếng|âm)|tắt\s+(?:tiếng|loa)|mở\s+tiếng|bật\s+tiếng|im\s+lặng|mute)", p):
