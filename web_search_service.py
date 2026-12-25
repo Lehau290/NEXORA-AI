@@ -214,7 +214,7 @@ class WebSearchService:
             return ""
 
     @staticmethod
-    def search(query: str, max_results: int = 6, fetch_top_page: bool = True) -> List[Dict[str, str]]:
+    def search(query: str, max_results: int = 6, fetch_top_page: bool = True, timeout_sec: float = 6.5) -> List[Dict[str, str]]:
         """Run Google News + Bing Web + Wikipedia in parallel for sub-second live results."""
         clean_q = WebSearchService.clean_query(query)
         if not clean_q:
@@ -238,7 +238,7 @@ class WebSearchService:
 
             for fut, bucket in ((f_bing, "bing"), (f_gnews, "gnews"), (f_wiki, "wiki")):
                 try:
-                    data = fut.result(timeout=6.5)
+                    data = fut.result(timeout=timeout_sec)
                     if bucket == "bing":
                         bing_res = data
                     elif bucket == "gnews":
@@ -280,12 +280,17 @@ class WebSearchService:
         return combined
 
     @staticmethod
-    def build_web_context(query: str, force: bool = False) -> Tuple[str, List[Dict[str, Any]]]:
+    def build_web_context(query: str, force: bool = False, fast_mode: bool = False) -> Tuple[str, List[Dict[str, Any]]]:
         """Build structured real-time Internet context + clickable citations for LLM grounding."""
         if not WebSearchService.should_search_web(query, force=force):
             return "", []
 
-        results = WebSearchService.search(query, max_results=6, fetch_top_page=True)
+        results = WebSearchService.search(
+            query,
+            max_results=4 if fast_mode else 6,
+            fetch_top_page=not fast_mode,
+            timeout_sec=2.5 if fast_mode else 6.5,
+        )
         if not results:
             return "", []
 

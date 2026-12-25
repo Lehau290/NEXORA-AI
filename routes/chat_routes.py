@@ -309,7 +309,7 @@ def stream_chat():
     if web_search_opt is not False:
         force_web = web_search_opt is True or str(web_search_opt).lower() in ("true", "always", "force", "1")
         try:
-            web_context, web_citations = WebSearchService.build_web_context(user_prompt, force=force_web)
+            web_context, web_citations = WebSearchService.build_web_context(user_prompt, force=force_web, fast_mode=voice_mode)
             if web_citations:
                 citations = list(citations) + web_citations
         except Exception as e:

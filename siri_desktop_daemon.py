@@ -9,6 +9,7 @@ import ctypes
 import hashlib
 import io
 import os
+import queue
 import re
 import socket
 import sys
@@ -18,7 +19,8 @@ import time
 import urllib.parse
 import wave
 import webbrowser
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -75,11 +77,12 @@ BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 _MIPU_TOKEN = (
     r"(?:mipu|mi[\s-]*pu|m[iíìỉĩị][\s-]*p[uúùủũụ]|mipo|mi[\s-]*po|miphu|mi[\s-]*phu|"
     r"midu|mi[\s-]*du|m[iíì][\s-]*d[uúù]|miku|mi[\s-]*ku|mitu|mi[\s-]*tu|minu|mi[\s-]*nu|misu|mi[\s-]*su|mivu|mi[\s-]*vu|"
+    r"miu|mi[\s-]*u|mimi|mi[\s-]*mi|baby[\s-]*boo|mini[\s-]*world|"
     r"mibu|mi[\s-]*bu|m[iíì][\s-]*b[uúùư]|mibo|mi[\s-]*bo|mivo|mi[\s-]*v[oô]|mi[\s-]*buồn|"
     r"bipu|bi[\s-]*pu|bipo|bi[\s-]*po|bibu|bi[\s-]*bu|bibo|bi[\s-]*bo|b[iíìị][\s-]*b[oôuú]|bibô|bidu|bi[\s-]*du|"
     r"vipu|vi[\s-]*pu|vibu|vi[\s-]*bu|mepu|me[\s-]*pu|my[\s-]*pu|m[yỹý][\s-]*p[uú]|mi[\s-]*phú|mỹ[\s-]*phú)"
 )
-_WAKE_PREFIX = r"(?:hey|hi|hay|hây|hãy|hạnh|hai|ê|ơi|này|chào)"
+_WAKE_PREFIX = r"(?:hey|hi|hay|hây|hãy|hạnh|hai|ảnh|ê|ơi|này|chào)"
 
 WAKE_PATTERNS = [
     re.compile(rf"(?:^|[\s,.;!?]){_WAKE_PREFIX}\s*(?:{_MIPU_TOKEN}|vivo|vi\s*vo|nexora|net\s*sora|nec\s*sora)(?:[\s,.:;!?]+|$)", re.I),
@@ -170,8 +173,92 @@ def _cached_mp3_path(text: str) -> Path:
     return CACHE_DIR / f"tts_{digest}.mp3"
 
 
+_TTS_EXECUTOR = ThreadPoolExecutor(max_workers=2)
+
+
+def _split_spoken_sentences(text: str, max_len: int = 165):
+    parts = [s.strip() for s in re.split(r"(?<=[.!?;,\n])\s+", text) if s.strip()]
+    chunks = []
+    buf = ""
+    for s in parts:
+        if len(buf) + len(s) + 1 <= max_len:
+            buf = f"{buf} {s}".strip()
+        else:
+            if buf:
+                chunks.append(buf)
+            buf = s[:max_len]
+    if buf:
+        chunks.append(buf)
+    return chunks or [text[:max_len]]
+
+
+def _fetch_tts_to_file(sentence: str) -> tuple[Path | None, bool]:
+    """Synthesize or retrieve cached MP3 path. Returns (path, is_temp)."""
+    clean = clean_text_for_speech(sentence)
+    if not clean:
+        return None, False
+    if len(clean) <= 140:
+        cached_path = _cached_mp3_path(clean)
+        if cached_path.exists() and cached_path.stat().st_size > 1000:
+            return cached_path, False
+        audio_bytes = _synthesize_google_female_tts(clean, tl="vi")
+        if not audio_bytes:
+            return None, False
+        cached_path.write_bytes(audio_bytes)
+        return cached_path, False
+    audio_bytes = _synthesize_google_female_tts(clean[:260], tl="vi")
+    if not audio_bytes:
+        return None, False
+    tmp_mp3 = CACHE_DIR / f"stream_{int(time.time() * 1000)}_{threading.get_ident()}.mp3"
+    tmp_mp3.write_bytes(audio_bytes)
+    return tmp_mp3, True
+
+
+class StreamingVoiceSpeaker:
+    """Real-time pipelined TTS speaker: starts speaking Sentence #1 while Gemini & TTS prepare Sentence #2!"""
+
+    def __init__(self):
+        self._q: "queue.Queue" = queue.Queue()
+        self._worker = threading.Thread(target=self._play_loop, daemon=True)
+        self._worker.start()
+
+    def enqueue(self, sentence: str):
+        clean = clean_text_for_speech(sentence)
+        if not clean:
+            return
+        # Kick off TTS download immediately in parallel background pool!
+        fut = _TTS_EXECUTOR.submit(_fetch_tts_to_file, clean)
+        self._q.put(fut)
+
+    def _play_loop(self):
+        while True:
+            item = self._q.get()
+            if item is None:
+                self._q.task_done()
+                break
+            try:
+                mp3_path, is_temp = item.result(timeout=10.0)
+                if mp3_path and mp3_path.exists():
+                    try:
+                        play_mp3_file(mp3_path, cute_speed=1090)
+                    finally:
+                        if is_temp:
+                            try:
+                                mp3_path.unlink(missing_ok=True)
+                            except Exception:
+                                pass
+            except Exception as e:
+                log(f"Stream TTS warning: {e}")
+            finally:
+                self._q.task_done()
+
+    def finish(self):
+        self._q.put(None)
+        self._worker.join(timeout=45.0)
+
+
 def speak_female(text: str, use_cached_greeting: bool = False):
-    """Speak text aloud through PC speakers using cute female Vietnamese voice (disk-cached for instant playback)."""
+    """Speak text aloud with pipelined sentence pre-fetching for zero pauses between sentences."""
     clean = clean_text_for_speech(text)
     if not clean:
         return
@@ -181,32 +268,25 @@ def speak_female(text: str, use_cached_greeting: bool = False):
         return
 
     try:
-        short_clean = clean[:650]
-        # Reuse disk-cached MP3 for frequent short confirmations (0ms network latency!)
-        if len(short_clean) <= 140:
-            cached_path = _cached_mp3_path(short_clean)
-            if cached_path.exists() and cached_path.stat().st_size > 1000:
-                play_mp3_file(cached_path, cute_speed=1090)
-                return
-            audio_bytes = _synthesize_google_female_tts(short_clean, tl="vi")
-            if not audio_bytes:
-                return
-            cached_path.write_bytes(audio_bytes)
-            play_mp3_file(cached_path, cute_speed=1090)
+        sentences = _split_spoken_sentences(clean[:650], max_len=165)
+        if len(sentences) == 1:
+            mp3_path, is_temp = _fetch_tts_to_file(sentences[0])
+            if mp3_path and mp3_path.exists():
+                try:
+                    play_mp3_file(mp3_path, cute_speed=1090)
+                finally:
+                    if is_temp:
+                        try:
+                            mp3_path.unlink(missing_ok=True)
+                        except Exception:
+                            pass
             return
 
-        audio_bytes = _synthesize_google_female_tts(short_clean, tl="vi")
-        if not audio_bytes:
-            return
-        tmp_mp3 = CACHE_DIR / f"reply_{int(time.time() * 1000)}.mp3"
-        tmp_mp3.write_bytes(audio_bytes)
-        try:
-            play_mp3_file(tmp_mp3, cute_speed=1090)
-        finally:
-            try:
-                tmp_mp3.unlink(missing_ok=True)
-            except Exception:
-                pass
+        # Multi-sentence reply: prefetch sentence N+1 while sentence N plays -> silky smooth!
+        speaker = StreamingVoiceSpeaker()
+        for s in sentences:
+            speaker.enqueue(s)
+        speaker.finish()
     except Exception as e:
         log(f"TTS playback warning: {e}")
 
@@ -463,7 +543,7 @@ def open_youtube_video_directly(query: str, opener=None) -> tuple[bool, str, str
     return False, clean_q, fallback_url
 
 
-def handle_command(command: str, opener=None, media_ctrl=None) -> str:
+def handle_command(command: str, opener=None, media_ctrl=None, stream_speak: bool = False) -> str:
     open_fn = opener or webbrowser.open
     cmd = (command or "").strip()
     if not cmd:
@@ -485,11 +565,19 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
         speak_female("Dạ em Mipu tạm tắt chế độ chạy ngầm đây ạ. Tạm biệt chủ nhân!")
         sys.exit(0)
 
-    # 2. Current time & date
-    if re.search(r"(mấy giờ|bây giờ là mấy|hôm nay.*(thứ mấy|ngày bao nhiêu|ngày mấy))", p):
-        now = datetime.now()
+    # 2. Current time & date (0ms local answer — no slow web search needed for today/tomorrow/yesterday!)
+    if re.search(r"(mấy giờ|bây giờ là mấy|hôm nay.*(thứ mấy|ngày bao nhiêu|ngày mấy|ngày gì)|ngày mai.*(thứ mấy|ngày bao nhiêu|ngày mấy|ngày gì)|hôm qua.*(thứ mấy|ngày bao nhiêu|ngày mấy))", p):
         days = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
-        return f"Dạ bây giờ là {now.hour} giờ {now.minute:02d} phút, {days[now.weekday()]} ngày {now.day} tháng {now.month} năm {now.year} ạ."
+        now = datetime.now()
+        if "ngày mai" in p:
+            d_target = now + timedelta(days=1)
+            return f"Dạ ngày mai là {days[d_target.weekday()]}, ngày {d_target.day} tháng {d_target.month} năm {d_target.year} ạ."
+        if "hôm qua" in p:
+            d_target = now - timedelta(days=1)
+            return f"Dạ hôm qua là {days[d_target.weekday()]}, ngày {d_target.day} tháng {d_target.month} năm {d_target.year} ạ."
+        if "mấy giờ" in p or "bây giờ" in p:
+            return f"Dạ bây giờ là {now.hour} giờ {now.minute:02d} phút, {days[now.weekday()]} ngày {now.day} tháng {now.month} năm {now.year} ạ."
+        return f"Dạ hôm nay là {days[now.weekday()]}, ngày {now.day} tháng {now.month} năm {now.year} ạ."
 
     # 3. Live Weather
     if re.search(r"(thời tiết|trời có mưa|nhiệt độ ngoài trời)", p):
@@ -760,19 +848,19 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
                 open_fn(target)
                 return f"Dạ em đã mở {name} cho chủ nhân rồi ạ."
 
-    # 7. Real-time Google/Web Search + Google Gemini direct concise answer
+    # 7. Real-time fast Google/Web Search + Streaming Google Gemini -> Real-time Pipelined Voice Speech!
     web_ctx = ""
     try:
         force_web = bool(re.search(r"(tra google|tìm trên google|tìm kiếm|google|giá vàng|tỷ giá|tin tức|hôm nay|mới nhất)", p))
-        web_ctx, _ = WebSearchService.build_web_context(cmd, force=force_web)
+        web_ctx, _ = WebSearchService.build_web_context(cmd, force=force_web, fast_mode=True)
     except Exception as e:
         log(f"Web search warning: {e}")
 
     sys_prompt = (
-        "Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép của nền tảng NEXORA AI. "
+        "Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép, nói chuyện tự nhiên của nền tảng NEXORA AI. "
         "Hãy xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. "
-        "Trả lời THẲNG VÀO CÂU HỎI, cực kỳ ngắn gọn (2 đến 4 câu súc tích), dễ nghe khi đọc thành tiếng, "
-        "KHÔNG dùng tiêu đề dài dòng hay ký hiệu markdown. "
+        "Trả lời THẲNG VÀO CÂU HỎI, thật ngắn gọn mượt mà (1 đến 3 câu ngắn, dễ nghe khi đọc thành tiếng), "
+        "KHÔNG dùng tiêu đề dài dòng, danh sách gạch đầu dòng hay ký hiệu markdown. "
         "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
         "hãy luôn trả lời: \"Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006.\" "
         "QUY TẮC TRUNG THỰC TUYỆT ĐỐI: KHÔNG BAO GIỜ bịa hoặc nói dối rằng em 'đang phát nhạc/video' hay 'đã mở ứng dụng' "
@@ -784,17 +872,48 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
     try:
         provider = get_ai_provider("gemini")
         messages = list(CONVERSATION_HISTORY[-MAX_HISTORY_MESSAGES:]) + [{"role": "user", "content": cmd}]
-        parts = list(provider.stream_generate(messages, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL))
+        parts = []
+        speaker = StreamingVoiceSpeaker() if stream_speak else None
+        sent_buf = ""
+
+        for chunk in provider.stream_generate(messages, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=240):
+            parts.append(chunk)
+            if speaker:
+                sent_buf += chunk
+                # Flush each complete sentence IMMEDIATELY to TTS so Mipu starts talking in ~1s!
+                while True:
+                    m = re.search(r"^(.*?[.!?\n])(?:\s+|$)", sent_buf, re.S)
+                    if m and len(m.group(1).strip()) >= 12:
+                        speaker.enqueue(m.group(1).strip())
+                        sent_buf = sent_buf[m.end():].lstrip()
+                    elif len(sent_buf) >= 150:
+                        cut = sent_buf.rfind(" ", 0, 150)
+                        if cut < 40:
+                            cut = 150
+                        speaker.enqueue(sent_buf[:cut].strip())
+                        sent_buf = sent_buf[cut:].lstrip()
+                    else:
+                        break
+
         answer = "".join(parts).strip()
         if not answer:
-            res = provider.generate(prompt=cmd, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL)
+            res = provider.generate(prompt=cmd, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=240)
             answer = (res.get("text") or "").strip()
+            if speaker and answer:
+                sent_buf = answer
+
+        if speaker:
+            if sent_buf.strip():
+                speaker.enqueue(sent_buf.strip())
+            log(f"[Mipu trả lời trực tiếp]: {answer}")
+            speaker.finish()
+
         if answer:
             CONVERSATION_HISTORY.append({"role": "user", "content": cmd})
             CONVERSATION_HISTORY.append({"role": "assistant", "content": answer})
             if len(CONVERSATION_HISTORY) > MAX_HISTORY_MESSAGES:
                 del CONVERSATION_HISTORY[:-MAX_HISTORY_MESSAGES]
-            return answer
+            return "" if speaker else answer
         return "Dạ em chưa nghe rõ, chủ nhân hỏi lại giúp em nhé!"
     except Exception as e:
         log(f"AI error: {e}")
@@ -802,25 +921,64 @@ def handle_command(command: str, opener=None, media_ctrl=None) -> str:
 
 
 class ContinuousMicListener:
-    """Lightweight sounddevice VAD + SpeechRecognition listener for 24/7 Windows background use."""
+    """Persistent gapless sounddevice VAD + DSP fan-noise filter + AGC listener for smooth 24/7 voice chat."""
 
     def __init__(self):
         self.recognizer = sr.Recognizer()
-        self.noise_floor = 0.012
+        self.noise_floor = 0.011
+        self._stream = None
+        self._hp_prev = 0.0
 
-    def calibrate_noise(self, seconds: float = 0.8):
+    def _highpass(self, samples: np.ndarray) -> np.ndarray:
+        """Remove DC offset & low-frequency laptop fan hum so voice is crisp for VAD & Google STT."""
+        if samples.size == 0:
+            return samples
+        centered = samples - float(np.mean(samples))
+        shifted = np.empty_like(centered)
+        shifted[0] = self._hp_prev
+        shifted[1:] = centered[:-1]
+        self._hp_prev = float(centered[-1])
+        return centered - 0.94 * shifted
+
+    def close_stream(self):
+        """Close mic cleanly while Mipu is speaking so speaker output never buffers into mic."""
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+
+    def _ensure_stream(self):
+        if self._stream is None or not self._stream.active:
+            self.close_stream()
+            self._stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE)
+            self._stream.start()
+        return self._stream
+
+    def calibrate_noise(self, seconds: float = 0.7):
+        """Percentile-based noise calibration (immune to random clicks/reverb spikes)."""
+        self.close_stream()
         try:
             frames = int(SAMPLE_RATE * seconds)
             rec = sd.rec(frames, samplerate=SAMPLE_RATE, channels=1, dtype="float32")
             sd.wait()
-            rms = float(np.sqrt(np.mean(np.square(rec))))
-            self.noise_floor = max(0.008, min(0.06, rms * 2.2))
+            mono = self._highpass(rec[:, 0])
+            # Measure RMS in 100ms windows and take 30th percentile (quiet ambient floor)
+            n_win = max(1, len(mono) // BLOCK_SIZE)
+            rms_list = [
+                float(np.sqrt(np.mean(np.square(mono[i * BLOCK_SIZE:(i + 1) * BLOCK_SIZE]))))
+                for i in range(n_win)
+            ]
+            ambient = float(np.percentile(rms_list, 30))
+            self.noise_floor = max(0.0075, min(0.024, ambient * 2.1))
             log(f"Hiệu chuẩn micro xong (ngưỡng giọng nói = {self.noise_floor:.4f}).")
         except Exception as e:
             log(f"Không hiệu chuẩn được micro: {e}")
 
-    def listen_once(self, wait_timeout: float = 12.0, max_phrase_sec: float = 7.5, silence_stop_sec: float = 1.05, return_alternatives: bool = False):
-        """Record one spoken utterance using VAD and return Vietnamese transcript (or list of top alternatives)."""
+    def listen_once(self, wait_timeout: float = 12.0, max_phrase_sec: float = 7.5, silence_stop_sec: float = 0.85, return_alternatives: bool = False):
+        """Record one spoken utterance from persistent gapless stream with DSP cleanup + AGC."""
         speech_blocks = []
         pre_buffer = []
         started = False
@@ -829,56 +987,59 @@ class ContinuousMicListener:
         phrase_sec = 0.0
 
         try:
-            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE) as stream:
-                while True:
-                    data, _ = stream.read(BLOCK_SIZE)
-                    mono = data[:, 0]
-                    rms = float(np.sqrt(np.mean(np.square(mono))))
+            stream = self._ensure_stream()
+            while True:
+                data, _ = stream.read(BLOCK_SIZE)
+                mono = self._highpass(data[:, 0])
+                rms = float(np.sqrt(np.mean(np.square(mono))))
 
-                    if not started:
-                        pre_buffer.append(mono.copy())
-                        if len(pre_buffer) > 6:
-                            pre_buffer.pop(0)
-                        if rms > self.noise_floor:
-                            started = True
-                            speech_blocks.extend(pre_buffer)
-                            speech_blocks.append(mono.copy())
-                            phrase_sec = len(speech_blocks) * BLOCK_DURATION
-                        else:
-                            elapsed_wait += BLOCK_DURATION
-                            if elapsed_wait >= wait_timeout:
-                                return [] if return_alternatives else ""
-                    else:
+                if not started:
+                    pre_buffer.append(mono.copy())
+                    if len(pre_buffer) > 6:
+                        pre_buffer.pop(0)
+                    if rms > self.noise_floor:
+                        started = True
+                        speech_blocks.extend(pre_buffer)
                         speech_blocks.append(mono.copy())
-                        phrase_sec += BLOCK_DURATION
-                        if rms <= self.noise_floor * 0.85:
-                            silent_sec += BLOCK_DURATION
-                        else:
-                            silent_sec = 0.0
-                        if silent_sec >= silence_stop_sec or phrase_sec >= max_phrase_sec:
-                            break
+                        phrase_sec = len(speech_blocks) * BLOCK_DURATION
+                    else:
+                        elapsed_wait += BLOCK_DURATION
+                        if elapsed_wait >= wait_timeout:
+                            return [] if return_alternatives else ""
+                else:
+                    speech_blocks.append(mono.copy())
+                    phrase_sec += BLOCK_DURATION
+                    if rms <= self.noise_floor * 0.88:
+                        silent_sec += BLOCK_DURATION
+                    else:
+                        silent_sec = 0.0
+                    if silent_sec >= silence_stop_sec or phrase_sec >= max_phrase_sec:
+                        break
         except Exception as audio_err:
             log(f"Audio stream reconnecting after device change/boot: {audio_err}")
+            self.close_stream()
             try:
                 sd._terminate()
-                time.sleep(0.5)
+                time.sleep(0.4)
                 sd._initialize()
             except Exception:
                 pass
-            time.sleep(1.5)
+            time.sleep(1.0)
             return [] if return_alternatives else ""
 
-        if not speech_blocks or phrase_sec < 0.35:
+        if not speech_blocks or phrase_sec < 0.30:
             return [] if return_alternatives else ""
 
         pcm_float = np.concatenate(speech_blocks)
-        # Automatic Gain Control (AGC): boost quiet laptop mic voice so Google STT hears "Hey Mipu" crystal-clear!
+        # Smooth AGC (cap 8x -> peak 0.65) + 200ms clean silence padding so first/last syllables never clip!
         peak = float(np.max(np.abs(pcm_float))) if pcm_float.size else 0.0
-        if peak > 0.004:
-            gain = min(14.0, 0.78 / peak)
-            if gain > 1.15:
+        if peak > 0.005:
+            gain = min(8.0, 0.65 / peak)
+            if gain > 1.1:
                 pcm_float = pcm_float * gain
-        pcm_bytes = np.clip(pcm_float * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+        pad = np.zeros(int(SAMPLE_RATE * 0.2), dtype=np.float32)
+        pcm_padded = np.concatenate([pad, pcm_float, pad])
+        pcm_bytes = np.clip(pcm_padded * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
         audio_data = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
         try:
@@ -908,7 +1069,7 @@ def main():
 
     listener = ContinuousMicListener()
     # On fresh Windows boot, wait briefly until microphone device finishes initializing
-    for attempt in range(10):
+    for _ in range(10):
         try:
             if sd.query_devices(kind="input"):
                 break
@@ -920,27 +1081,37 @@ def main():
 
     in_conversation = False
     conv_last_activity = 0.0
-    last_loop_wall = time.time()
+
+    def _run_and_speak(cmd_text: str):
+        """Close mic before speaking so Mipu never hears her own voice, stream AI + TTS in real time!"""
+        listener.close_stream()
+        reply = handle_command(cmd_text, stream_speak=True)
+        if reply:
+            log(f"[Mipu trả lời]: {reply}")
+            speak_female(reply)
+            return reply
+        return ""
 
     while True:
         try:
-            # Detect automatic wake-up after Windows Sleep (time jump > 25s) and smoothly recalibrate mic!
-            now_wall = time.time()
-            if (now_wall - last_loop_wall) > 25.0:
-                log("[Phát hiện máy vừa thức dậy từ chế độ Sleep -> tự động khởi tạo lại Micro mượt mà]")
-                in_conversation = False
-                time.sleep(1.0)
-                listener.calibrate_noise(0.5)
-            last_loop_wall = time.time()
-            # In continuous conversation mode, keep listening for up to 18s (ignoring stray ambient noise clicks)
+            # In continuous conversation mode, keep listening smoothly for up to 24s!
             if in_conversation:
-                remaining = 18.0 - (time.time() - conv_last_activity)
+                remaining = 24.0 - (time.time() - conv_last_activity)
                 if remaining <= 0.5:
-                    log("[Kết thúc phiên hội thoại liên tục do im lặng 18s -> quay về chế độ chờ Hey Mipu]")
+                    log("[Kết thúc phiên hội thoại liên tục do im lặng 24s -> quay về chế độ chờ Hey Mipu]")
                     in_conversation = False
                     continue
 
-                heard = listener.listen_once(wait_timeout=min(remaining, 8.0), max_phrase_sec=10.0, silence_stop_sec=0.95)
+                wait_slice = min(remaining, 8.0)
+                t_listen_start = time.time()
+                heard = listener.listen_once(wait_timeout=wait_slice, max_phrase_sec=10.0, silence_stop_sec=0.85)
+                # Real Sleep detection ONLY if listen_once wall time jumped > 25s beyond max possible listen time!
+                if (time.time() - t_listen_start) > (wait_slice + 28.0):
+                    log("[Phát hiện máy vừa thức dậy từ chế độ Sleep -> tự động khởi tạo lại Micro mượt mà]")
+                    in_conversation = False
+                    time.sleep(0.8)
+                    listener.calibrate_noise(0.6)
+                    continue
                 if not heard:
                     continue
 
@@ -950,12 +1121,14 @@ def main():
                 # Check if user wants to pause/end continuous conversation
                 if END_CHAT_PATTERNS.search(heard):
                     log("[Chủ nhân kết thúc cuộc trò chuyện -> về chế độ chờ]")
+                    listener.close_stream()
                     speak_female("Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ.")
                     in_conversation = False
                     continue
 
                 # If user says standalone "Hey Mipu" again during conversation
                 if STANDALONE_WAKE.match(heard):
+                    listener.close_stream()
                     play_chime(523, 784)
                     speak_female(GREETING_TEXT, use_cached_greeting=True)
                     conv_last_activity = time.time()
@@ -966,37 +1139,37 @@ def main():
                 query = stripped if stripped else heard
 
                 play_chime(659, 659)
-                reply = handle_command(query)
-                if reply:
-                    log(f"[Mipu trả lời]: {reply}")
-                    speak_female(reply)
-                    # If we just launched a YouTube video/song/TikTok, return to standby so video audio doesn't trigger mic!
-                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower():
-                        log("[Đã mở video/nhạc -> về chế độ chờ Hey Mipu để không bị lẫn tiếng loa]")
-                        in_conversation = False
-                        continue
+                reply = _run_and_speak(query)
+                if reply and ("phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower()):
+                    log("[Đã mở video/nhạc -> về chế độ chờ Hey Mipu để không bị lẫn tiếng loa]")
+                    in_conversation = False
+                    continue
                 conv_last_activity = time.time()
-                time.sleep(0.25)
+                # Soft gentle ready-beep so user knows Mipu is immediately listening for the next sentence!
+                play_chime(523, 659)
+                time.sleep(0.12)
                 continue
 
-            # STANDBY MODE: Wait silently for "Hey Mipu" / "Mipu" OR direct media/volume commands
-            # Inspect top-10 Google STT alternatives with AGC-boosted mic audio for near-100% wake accuracy!
-            alts = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.82, return_alternatives=True)
+            # STANDBY MODE: Gapless persistent mic waiting for "Hey Mipu" / "Mipu" OR direct commands
+            t_listen_start = time.time()
+            alts = listener.listen_once(wait_timeout=15.0, max_phrase_sec=6.0, silence_stop_sec=0.72, return_alternatives=True)
+            if (time.time() - t_listen_start) > 45.0:
+                log("[Phát hiện máy vừa thức dậy từ chế độ Sleep -> tự động khởi tạo lại Micro mượt mà]")
+                time.sleep(0.8)
+                listener.calibrate_noise(0.6)
+                continue
             if not alts:
                 continue
             heard = alts[0]
             log(f"[Nghe được]: {heard}" + (f" (khác: {', '.join(alts[1:3])})" if len(alts) > 1 else ""))
 
-            # Allow hands-free direct commands like "tắt video", "giảm âm lượng", "tăng âm lượng", "TikTok" without needing "Hey Mipu"!
+            # Hands-free direct commands (tắt video, giảm/tăng âm lượng, TikTok, hủy tắt máy...)
             direct_hit = next((a for a in alts if DIRECT_MEDIA_CONTROL_RE.match(a)), None)
             if direct_hit:
                 log(f"[Lệnh nhanh không cần Hey Mipu]: {direct_hit}")
                 play_chime(659, 880)
-                reply = handle_command(direct_hit)
-                if reply:
-                    log(f"[Mipu trả lời]: {reply}")
-                    speak_female(reply)
-                time.sleep(0.25)
+                _run_and_speak(direct_hit)
+                time.sleep(0.15)
                 continue
 
             triggered, inline_cmd, matched_alt = False, "", heard
@@ -1015,27 +1188,28 @@ def main():
             if inline_cmd:
                 log(f"[Lệnh 1 hơi -> vào hội thoại liên tục]: {inline_cmd}")
                 play_chime(659, 880)
-                reply = handle_command(inline_cmd)
-                if reply:
-                    log(f"[Mipu trả lời]: {reply}")
-                    speak_female(reply)
-                    if "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower():
-                        in_conversation = False
-                        continue
+                reply = _run_and_speak(inline_cmd)
+                if reply and ("phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower()):
+                    in_conversation = False
+                    continue
                 conv_last_activity = time.time()
-                time.sleep(0.25)
+                play_chime(523, 659)
+                time.sleep(0.12)
             else:
                 log(f"[Đánh thức -> vào hội thoại liên tục]: {heard} -> {GREETING_TEXT}")
+                listener.close_stream()
                 play_chime(523, 784)
                 speak_female(GREETING_TEXT, use_cached_greeting=True)
                 conv_last_activity = time.time()
-                time.sleep(0.25)
+                time.sleep(0.12)
         except KeyboardInterrupt:
+            listener.close_stream()
             log("Đã dừng NEXORA Mipu Background Daemon.")
             break
         except Exception as e:
+            listener.close_stream()
             log(f"Loop error: {e}")
-            time.sleep(1.5)
+            time.sleep(1.2)
 
 
 if __name__ == "__main__":
