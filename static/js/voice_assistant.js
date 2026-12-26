@@ -164,7 +164,7 @@ const VoiceAssistant = {
           audio.preservesPitch = false;
           audio.mozPreservesPitch = false;
           audio.webkitPreservesPitch = false;
-          audio.playbackRate = 1.12;
+          audio.playbackRate = 1.04;
         } else {
           audio.preservesPitch = true;
           audio.playbackRate = 1.03;
@@ -1021,7 +1021,7 @@ const VoiceAssistant = {
               audio.preservesPitch = false;
               audio.mozPreservesPitch = false;
               audio.webkitPreservesPitch = false;
-              audio.playbackRate = 1.12;
+              audio.playbackRate = 1.04;
             } else {
               audio.preservesPitch = true;
               audio.playbackRate = 1.03;
@@ -1253,7 +1253,7 @@ const VoiceAssistant = {
             audio.preservesPitch = false;
             audio.mozPreservesPitch = false;
             audio.webkitPreservesPitch = false;
-            audio.playbackRate = 1.12;
+            audio.playbackRate = 1.04;
           } else {
             audio.preservesPitch = true;
             audio.playbackRate = 1.03;

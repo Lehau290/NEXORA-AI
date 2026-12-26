@@ -33,7 +33,14 @@ class MipuBrain(
         const val CLOUD_BASE_URL = "https://nexora-ai-sprb.onrender.com"
         const val CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
         const val PREF_DIRECT_GEMINI_KEY = "direct_gemini_api_key"
-        private const val MAX_HISTORY = 16
+        private const val MAX_HISTORY = 20
+    }
+
+    private var replyCounter = 0
+
+    private fun pickNatural(vararg options: String): String {
+        replyCounter++
+        return options[replyCounter % options.size]
     }
 
     fun getSavedDirectGeminiKey(): String {
@@ -272,15 +279,46 @@ class MipuBrain(
             recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, ok)
         }
 
-        // 2.8 Live GPS/Network Current Location & Address Update ("Tôi đang ở đâu", "Cập nhật vị trí hiện tại")
+        // 2.8 Pin/Set Exact Current Location by Voice ("Tôi đang ở Biên Hòa", "Lưu vị trí tôi ở Quận 7", "Định vị GPS lại")
+        if (Regex("(định\\s+vị\\s+gps\\s+lại|cập\\s+nhật\\s+vị\\s+trí\\s+(?:tự\\s+động|gps)|xóa\\s+vị\\s+trí\\s+ghim)").containsMatchIn(low)) {
+            locationWeather.clearPinnedLocation()
+            val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true, preferGpsOverPin = true)
+            val rep = if (loc != null && loc.source != "IP") {
+                val wxPart = if (wx != null) " Ngoài trời đang ${wx.tempC} độ, ${wx.descriptionVi}." else ""
+                "Em vừa dò lại GPS trực tiếp rồi nè, chủ nhân đang ở ${loc.displayAddress}.$wxPart"
+            } else {
+                "Em chưa bắt được sóng GPS lúc này, chủ nhân kiểm tra xem nút Vị trí GPS trên điện thoại đã bật chưa nhé!"
+            }
+            recordTurn(raw, rep); MipuStateBus.log("📍 Mipu [GPS]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        val pinLocM = Regex("(?:tôi\\s+đang\\s+ở|mình\\s+đang\\s+ở|đặt\\s+vị\\s+trí(?:\\s+của\\s+tôi)?\\s+(?:ở|tại|là)|lưu\\s+vị\\s+trí(?:\\s+của\\s+tôi)?\\s+(?:ở|tại|là)|cập\\s+nhật\\s+vị\\s+trí(?:\\s+của\\s+tôi)?\\s+(?:ở|tại|thành|là))\\s+(.{2,60})$", RegexOption.IGNORE_CASE).find(norm)
+        if (pinLocM != null && !Regex("(?:đâu|chỗ\\s+nào|gì)", RegexOption.IGNORE_CASE).containsMatchIn(pinLocM.groupValues[1])) {
+            val place = pinLocM.groupValues[1].trim(' ', '.', ',', '!', '?')
+            val pinned = locationWeather.pinCustomLocationByName(place)
+            val rep = if (pinned != null) {
+                val (_, wx) = locationWeather.refreshLocationAndWeather(forceLocation = false)
+                val wxPart = if (wx != null) " Thời tiết ở đây đang ${wx.tempC} độ, ${wx.descriptionVi} luôn nè." else ""
+                "Được rồi nè, em đã nhớ chính xác chủ nhân đang ở ${pinned.displayAddress}.$wxPart"
+            } else {
+                "Em chưa tìm thấy địa danh $place trên bản đồ, chủ nhân nói rõ thêm tên quận hoặc tỉnh giúp em nha!"
+            }
+            recordTurn(raw, rep); MipuStateBus.log("📍 Mipu [Ghim vị trí]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+
+        // 2.85 Live GPS/Network Current Location & Address Update ("Tôi đang ở đâu", "Cập nhật vị trí hiện tại")
         if (Regex("(tôi\\s+đang\\s+ở\\s+đâu|đang\\s+ở\\s+đâu|vị\\s+trí\\s+hiện\\s+tại|cập\\s+nhật\\s+vị\\s+trí|địa\\s+chỉ\\s+hiện\\s+tại|định\\s+vị\\s+tôi)").containsMatchIn(low)) {
             val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
             val rep = if (loc != null) {
-                val wxPart = if (wx != null) " Thời tiết tại đây đang là ${wx.tempC} độ C, ${wx.descriptionVi}, khả năng mưa ${wx.rainChance} phần trăm ạ." else ""
-                val tip = if (loc.source == "IP" && !locationWeather.hasLocationPermission()) " (Để định vị chính xác từng con đường, chủ nhân nhớ cấp quyền Vị trí GPS trong Mipu AI nhé!)" else ""
-                "Dạ vị trí hiện tại của chủ nhân đang ở ${loc.displayAddress}.$wxPart$tip Chủ nhân có muốn em mở bản đồ chỉ đường đi đâu không ạ?"
+                if (loc.gpsSwitchOff) {
+                    "GPS trên điện thoại đang tắt nên em chưa định vị chuẩn từng con đường được. Chủ nhân bật nút Vị trí lên, hoặc nói 'Tôi đang ở' kèm tên chỗ mình ở để em lưu chuẩn xác nha!"
+                } else if (loc.source == "IP") {
+                    "Hiện em chỉ ước tính theo mạng là ${loc.displayAddress} nên có thể lệch vùng. Chủ nhân bật GPS và cấp quyền Vị trí, hoặc nói 'Tôi đang ở' kèm tên nơi ở để em cập nhật đúng ngay nhé!"
+                } else {
+                    val wxPart = if (wx != null) " Trời ở đây đang ${wx.tempC} độ, ${wx.descriptionVi}." else ""
+                    "Chủ nhân đang ở khu vực ${loc.displayAddress} nè.$wxPart"
+                }
             } else {
-                "Dạ em chưa lấy được vị trí hiện tại, chủ nhân bật GPS và cấp quyền Vị trí cho Mipu AI giúp em nhé!"
+                "Em chưa lấy được tín hiệu vị trí, chủ nhân bật GPS trên điện thoại giúp em nhé!"
             }
             recordTurn(raw, rep)
             MipuStateBus.log("📍 Mipu [Vị trí]: $rep")
@@ -297,17 +335,18 @@ class MipuBrain(
             val rep = if (!explicitCity.isNullOrEmpty()) {
                 val wx = locationWeather.fetchWeatherForCity(explicitCity)
                 if (wx != null) {
-                    "Dạ thời tiết tại ${wx.locationLabel} hiện tại là ${wx.tempC} độ C, cảm giác như ${wx.feelsLikeC} độ, ${wx.descriptionVi}, độ ẩm ${wx.humidity} phần trăm, khả năng mưa ${wx.rainChance} phần trăm ạ! Chủ nhân có kế hoạch ra ngoài hôm nay không ạ?"
+                    "Ở ${wx.locationLabel} bây giờ đang khoảng ${wx.tempC} độ, ${wx.descriptionVi}, khả năng mưa tầm ${wx.rainChance} phần trăm á chủ nhân."
                 } else {
-                    "Dạ em chưa tra được thời tiết tại $explicitCity lúc này, chủ nhân thử lại sau một chút nhé!"
+                    "Em chưa tìm thấy dữ liệu thời tiết của $explicitCity lúc này, chủ nhân nói lại tên tỉnh giúp em nhé."
                 }
             } else {
                 val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
                 if (wx != null) {
-                    val where = loc?.displayAddress ?: wx.locationLabel
-                    "Dạ tại $where nơi chủ nhân đang ở, thời tiết hiện tại là ${wx.tempC} độ C, cảm giác ${wx.feelsLikeC} độ, ${wx.descriptionVi}, độ ẩm ${wx.humidity} phần trăm, khả năng mưa ${wx.rainChance} phần trăm, nhiệt độ hôm nay từ ${wx.tempMinC} đến ${wx.tempMaxC} độ ạ! Chủ nhân có cần em nhắc mang áo mưa hay tìm gì thêm không ạ?"
+                    val where = loc?.shortCity ?: wx.locationLabel
+                    val rainNote = if (wx.rainChance >= 55) "Khả năng mưa tới ${wx.rainChance} phần trăm nên ra ngoài chủ nhân nhớ mang áo mưa nhé!" else "Khả năng mưa khoảng ${wx.rainChance} phần trăm thôi, khá dễ chịu."
+                    "Tại $where chỗ chủ nhân đang ở, trời đang ${wx.tempC} độ, ${wx.descriptionVi}. $rainNote"
                 } else {
-                    "Dạ em chưa lấy được dữ liệu thời tiết hiện tại, chủ nhân kiểm tra mạng giúp em nhé!"
+                    "Em chưa tải được thời tiết lúc này, chủ nhân kiểm tra mạng giúp em nhé."
                 }
             }
             recordTurn(raw, rep)
@@ -430,11 +469,11 @@ class MipuBrain(
                 val isMediaApp = openedName.equals("TikTok", true) || openedName.equals("YouTube", true)
                 val rep = when {
                     res.needsOverlayPermission ->
-                        "Dạ em đã gửi lệnh mở $openedName rồi ạ! Chủ nhân nhớ mở app Mipu bấm nút Mở App ngầm để lần sau em bật thẳng từ nền không bị Android chặn nhé!"
+                        "Em gửi lệnh mở $openedName rồi nè! Chủ nhân nhớ bấm nút Cấp Đủ Quyền Tự Động trong Mipu AI để lần sau em bật thẳng luôn nhé."
                     isMediaApp ->
-                        "Dạ em đã mở $openedName cho chủ nhân xem rồi ạ!"
+                        pickNatural("Em mở $openedName rồi nè!", "Mở $openedName cho chủ nhân xem rồi nha!")
                     else ->
-                        "Dạ em đã mở $openedName cho chủ nhân rồi ạ! Chủ nhân cần em giúp gì tiếp theo không ạ?"
+                        pickNatural("Em mở $openedName rồi nè!", "Mở $openedName cho chủ nhân rồi nha!", "$openedName lên rồi đó chủ nhân!")
                 }
                 recordTurn(raw, rep)
                 MipuStateBus.log("Mipu [App]: $openedName" + if (res.needsOverlayPermission) " (cần bật quyền Hiển thị trên app khác!)" else " -> OK")
@@ -587,13 +626,16 @@ class MipuBrain(
         val webCtx = if (needWeb) fetchDirectWebSnippets(prompt) else ""
 
         val sysPrompt = buildString {
-            append("Bạn là Mipu — trợ lý giọng nói nữ siêu đáng yêu, lễ phép, lanh lợi của NEXORA AI đang chạy độc lập trực tiếp trên $deviceLabel. ")
+            append("Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt gần gũi, dễ thương, nói chuyện tự nhiên y như người thật đang trò chuyện trực tiếp cùng chủ nhân trên $deviceLabel. ")
             append("Thời gian hiện tại ở Việt Nam là $nowStr. ")
             val locSummary = locationWeather.getLocationContextSummary()
             if (locSummary.isNotEmpty()) append("$locSummary ")
+            append("PHONG CÁCH NÓI CHUYỆN TỰ NHIÊN NHƯ NGƯỜI THẬT: ")
             append("Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch hội thoại liền trước. ")
-            append("Trả lời THẲNG VÀO CÂU HỎI thật ngắn gọn mượt mà (1 đến 2 câu ngắn dễ nghe), KHÔNG dùng markdown. ")
-            append("Sau khi trả lời xong, linh hoạt hỏi lại chủ nhân 1 câu hỏi nối tiếp thật ngắn gọn, dễ thương và liên quan đến chủ đề đang nói. ")
+            append("Dùng văn nói tiếng Việt đời thường mượt mà, ấm áp và giàu cảm xúc (như 'nè', 'nha', 'nhé', 'á', 'ừm', 'ồ'). ")
+            append("TUYỆT ĐỐI KHÔNG nói kiểu máy móc hay lặp đi lặp lại khuôn mẫu như lúc nào cũng mở đầu bằng 'Dạ thưa chủ nhân' hay kết thúc bằng 'Chủ nhân có cần em giúp gì thêm không ạ?'. ")
+            append("Trả lời gọn gàng 1 đến 3 câu trọn vẹn, trôi chảy khi đọc thành tiếng, không dùng ký hiệu markdown, không liệt kê gạch đầu dòng. ")
+            append("Chỉ hỏi lại một câu nối tiếp thật tự nhiên khi chủ đề thực sự gợi mở câu chuyện, như hai người bạn đang tâm sự. ")
             append("THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, hãy luôn trả lời: \"$CREATOR_REPLY\"")
             if (webCtx.isNotEmpty()) append("\n\n$webCtx")
         }
@@ -616,8 +658,8 @@ class MipuBrain(
             put("contents", contents)
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt))))
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.7)
-                put("maxOutputTokens", 200)
+                put("temperature", 0.82)
+                put("maxOutputTokens", 220)
             })
         }
 
@@ -680,24 +722,18 @@ class MipuBrain(
         return null
     }
 
+    /** Flush ONLY complete natural sentences (. ! ? \n) so speech never stutters mid-comma! */
     private fun flushSpeechBuffer(bufIn: String, firstSentIn: Boolean, speaker: MipuVoicePlayer.StreamSpeaker): Pair<String, Boolean> {
         var sentBuf = bufIn
         var firstChunkSent = firstSentIn
         while (true) {
             val mEnd = Regex("^([\\s\\S]*?[.!?\\n])(?:\\s+|$)").find(sentBuf)
-            if (mEnd != null && mEnd.groupValues[1].trim().length >= 8) {
+            if (mEnd != null && mEnd.groupValues[1].trim().length >= 14) {
                 speaker.enqueue(mEnd.groupValues[1].trim())
                 sentBuf = sentBuf.substring(mEnd.range.last + 1).trimStart()
                 firstChunkSent = true
-            } else if (!firstChunkSent) {
-                val mComma = Regex("^([\\s\\S]*?[,;:])(?:\\s+|$)").find(sentBuf)
-                if (mComma != null && mComma.groupValues[1].trim().length >= 26) {
-                    speaker.enqueue(mComma.groupValues[1].trim())
-                    sentBuf = sentBuf.substring(mComma.range.last + 1).trimStart()
-                    firstChunkSent = true
-                } else break
-            } else if (sentBuf.length >= 140) {
-                val cut = sentBuf.lastIndexOf(' ', 140).let { if (it < 40) 140 else it }
+            } else if (sentBuf.length >= 165) {
+                val cut = sentBuf.lastIndexOf(' ', 165).let { if (it < 50) 165 else it }
                 speaker.enqueue(sentBuf.substring(0, cut).trim())
                 sentBuf = sentBuf.substring(cut).trimStart()
                 firstChunkSent = true

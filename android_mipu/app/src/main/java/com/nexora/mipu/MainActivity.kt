@@ -527,20 +527,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshLiveLocationNow(silent: Boolean = false) {
         if (!silent) {
-            MipuStateBus.currentLocationText = "📍 Đang cập nhật GPS & địa chỉ hiện tại..."
+            if (!locationWeather.isDeviceLocationEnabled()) {
+                try {
+                    startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    Toast.makeText(this, "Hãy bật công tắc Vị trí (GPS) để Mipu định vị chính xác từng con đường nhé!", Toast.LENGTH_LONG).show()
+                } catch (_: Exception) {}
+                return
+            }
+            MipuStateBus.currentLocationText = "📍 Đang dò sóng GPS chính xác..."
             refreshUi()
         }
         Thread {
-            val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
+            val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true, preferGpsOverPin = !silent)
             runOnUiThread {
                 refreshUi()
                 if (!silent) {
                     val msg = if (loc != null && wx != null) {
-                        "📍 ${loc.shortCity} • ${wx.tempC}°C ${wx.descriptionVi}"
+                        "📍 ${loc.displayAddress} (${loc.source}) • ${wx.tempC}°C ${wx.descriptionVi}"
                     } else if (loc != null) {
-                        "📍 Đã cập nhật vị trí: ${loc.displayAddress}"
+                        "📍 Đã cập nhật: ${loc.displayAddress}"
                     } else {
-                        "Hãy cấp quyền Vị trí GPS để Mipu định vị chính xác nhất!"
+                        "Hãy cấp quyền Vị trí GPS và bật Vị trí trên máy để Mipu định vị chính xác nhé!"
                     }
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }

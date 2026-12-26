@@ -65,8 +65,8 @@ class MipuVoicePlayer(private val context: Context) {
                     val tts = androidTts ?: return@TextToSpeech
                     val vi = Locale("vi", "VN")
                     tts.language = vi
-                    tts.setPitch(1.18f)
-                    tts.setSpeechRate(1.06f)
+                    tts.setPitch(1.06f)
+                    tts.setSpeechRate(1.02f)
                     try {
                         val voices = tts.voices
                         val femaleVi = voices?.firstOrNull { v ->
@@ -250,7 +250,8 @@ class MipuVoicePlayer(private val context: Context) {
             mp.start()
             if (applyCutePitch) {
                 try {
-                    mp.playbackParams = PlaybackParams().setPitch(1.09f).setSpeed(1.06f)
+                    // Subtle warm natural female cadence (zero chipmunk distortion!)
+                    mp.playbackParams = PlaybackParams().setPitch(1.03f).setSpeed(1.02f)
                 } catch (_: Exception) {}
             }
             latch.await(25, TimeUnit.SECONDS)
@@ -420,22 +421,22 @@ class MipuVoicePlayer(private val context: Context) {
 
     fun createStreamSpeaker(): StreamSpeaker = StreamSpeaker()
 
-    /** Crisp audible chime through phone speaker (USAGE_MEDIA). */
-    fun playChime(freq1: Double = 587.0, freq2: Double = 784.0, durMs: Int = 75) {
+    /** Soft gentle chime through phone speaker (subtle & pleasant, never jarring). */
+    fun playChime(freq1: Double = 587.0, freq2: Double = 784.0, durMs: Int = 50) {
         try {
             preparePhoneSpeaker(ensureMinVolume = false)
             val sr = 16000
             val n1 = (sr * durMs) / 1000
-            val gap = (sr * 20) / 1000
+            val gap = (sr * 15) / 1000
             val total = n1 * 2 + gap
             val pcm = ShortArray(total)
             for (i in 0 until n1) {
                 val env = sin(PI * i / n1)
-                pcm[i] = (sin(2.0 * PI * freq1 * i / sr) * env * 9000.0).toInt().toShort()
+                pcm[i] = (sin(2.0 * PI * freq1 * i / sr) * env * 4800.0).toInt().toShort()
             }
             for (i in 0 until n1) {
                 val env = sin(PI * i / n1)
-                pcm[n1 + gap + i] = (sin(2.0 * PI * freq2 * i / sr) * env * 9000.0).toInt().toShort()
+                pcm[n1 + gap + i] = (sin(2.0 * PI * freq2 * i / sr) * env * 4800.0).toInt().toShort()
             }
             val track = AudioTrack.Builder()
                 .setAudioAttributes(buildSpeakerAttributes())

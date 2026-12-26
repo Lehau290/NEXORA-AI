@@ -466,6 +466,7 @@ class MipuBackgroundService : Service() {
         voicePlayer.preloadCommonPhrasesAsync()
         Thread { appLauncher.refreshAppIndex(true) }.start()
         Thread { contactCaller.loadContacts(true) }.start()
+        locationWeather.startPassiveUpdates()
         alarmManager.syncNextAlarmDisplay()
 
         // Keep Render Cloud permanently warm (0s cold start!) & auto-refresh live GPS location + weather every 20 min!
@@ -746,6 +747,7 @@ class MipuBackgroundService : Service() {
         MipuStateBus.isRunning = false
         MipuStateBus.isAlarmActive = false
         alarmManager.stopRingingOnly()
+        locationWeather.stopPassiveUpdates()
         audioEngine.shutdown()
         voicePlayer.shutdown()
         workerThread?.interrupt()
