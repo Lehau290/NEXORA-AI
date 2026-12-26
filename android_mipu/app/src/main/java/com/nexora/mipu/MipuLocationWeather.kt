@@ -392,15 +392,16 @@ class MipuLocationWeather(private val context: Context) {
     private fun forwardGeocodeVietnamese(place: String): GeoPinResult? {
         // Tier 1: Photon OSM (works cleanly on Vietnamese ISPs + full ward/district/province queries)
         run {
-            var conn: HttpURLConnection? = null
+            var conn1: HttpURLConnection? = null
             try {
                 val url = URL("https://photon.komoot.io/api/?q=${URLEncoder.encode("$place, Vietnam", "UTF-8")}&limit=3")
-                conn = (url.openConnection() as HttpURLConnection).apply {
+                val c = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4500; readTimeout = 5000
                     setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
                 }
-                if (conn.responseCode == 200) {
-                    val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                conn1 = c
+                if (c.responseCode == 200) {
+                    val body = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }
                     val feats = JSONObject(body).optJSONArray("features")
                     if (feats != null && feats.length() > 0) {
                         var chosen = feats.getJSONObject(0)
@@ -440,7 +441,7 @@ class MipuLocationWeather(private val context: Context) {
                 }
             } catch (_: Exception) {
             } finally {
-                try { conn?.disconnect() } catch (_: Exception) {}
+                try { conn1?.disconnect() } catch (_: Exception) {}
             }
         }
 
@@ -451,15 +452,16 @@ class MipuLocationWeather(private val context: Context) {
         }
         for (cand in omQueries) {
             if (cand.length < 2) continue
-            var conn: HttpURLConnection? = null
+            var conn2: HttpURLConnection? = null
             try {
                 val url = URL("https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(cand, "UTF-8")}&count=5&language=vi&format=json")
-                conn = (url.openConnection() as HttpURLConnection).apply {
+                val c = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4500; readTimeout = 5000
                     setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
                 }
-                if (conn.responseCode == 200) {
-                    val res = JSONObject(BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }).optJSONArray("results")
+                conn2 = c
+                if (c.responseCode == 200) {
+                    val res = JSONObject(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }).optJSONArray("results")
                     if (res != null && res.length() > 0) {
                         var chosen = res.getJSONObject(0)
                         for (i in 0 until res.length()) {
@@ -483,20 +485,21 @@ class MipuLocationWeather(private val context: Context) {
                 }
             } catch (_: Exception) {
             } finally {
-                try { conn?.disconnect() } catch (_: Exception) {}
+                try { conn2?.disconnect() } catch (_: Exception) {}
             }
         }
 
         // Tier 3: Nominatim OSM fallback
-        var conn: HttpURLConnection? = null
+        var conn3: HttpURLConnection? = null
         try {
             val url = URL("https://nominatim.openstreetmap.org/search?format=jsonv2&q=${URLEncoder.encode("$place, Vietnam", "UTF-8")}&limit=1&addressdetails=1&accept-language=vi")
-            conn = (url.openConnection() as HttpURLConnection).apply {
+            val c = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4500; readTimeout = 5000
                 setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
             }
-            if (conn.responseCode == 200) {
-                val arr = org.json.JSONArray(BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() })
+            conn3 = c
+            if (c.responseCode == 200) {
+                val arr = org.json.JSONArray(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
                 if (arr.length() > 0) {
                     val top = arr.getJSONObject(0)
                     val lat = top.getDouble("lat")
@@ -507,7 +510,7 @@ class MipuLocationWeather(private val context: Context) {
             }
         } catch (_: Exception) {
         } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
+            try { conn3?.disconnect() } catch (_: Exception) {}
         }
         return null
     }
@@ -594,12 +597,13 @@ class MipuLocationWeather(private val context: Context) {
             var bConn: HttpURLConnection? = null
             try {
                 val url = URL("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$lat&longitude=$lon&localityLanguage=vi")
-                bConn = (url.openConnection() as HttpURLConnection).apply {
+                val c = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000; readTimeout = 4500
                     setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
                 }
-                if (bConn.responseCode == 200) {
-                    val j = JSONObject(BufferedReader(InputStreamReader(bConn.inputStream, Charsets.UTF_8)).use { it.readText() })
+                bConn = c
+                if (c.responseCode == 200) {
+                    val j = JSONObject(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
                     val parts = listOf(
                         j.optString("locality", "").trim(),
                         j.optString("city", "").trim(),
