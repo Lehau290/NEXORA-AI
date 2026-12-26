@@ -6,14 +6,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.ByteArrayOutputStream
 import java.text.Normalizer
 import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
@@ -103,6 +107,77 @@ class MipuAutoOpenService : AccessibilityService() {
             if (!openRes.ok) return openRes
             Thread.sleep(350)
             return svc.doTypeAndSendMessenger(message)
+        }
+
+        fun openZaloAndSelectContact(recipient: String): SocialResult {
+            val svc = instance ?: return needPermResult()
+            return svc.doOpenZaloAndSelect(recipient)
+        }
+
+        fun typeAndSendInCurrentZalo(message: String): SocialResult {
+            val svc = instance ?: return needPermResult()
+            return svc.doTypeAndSendZalo(message)
+        }
+
+        fun openZaloAndSend(recipient: String, message: String): SocialResult {
+            val svc = instance ?: return needPermResult()
+            val openRes = svc.doOpenZaloAndSelect(recipient)
+            if (!openRes.ok) return openRes
+            Thread.sleep(350)
+            return svc.doTypeAndSendZalo(message)
+        }
+
+        fun commentCurrentOrApp(targetApp: String?, commentText: String): SocialResult {
+            val svc = instance ?: return needPermResult()
+            return svc.doCommentPost(targetApp, commentText)
+        }
+
+        /** Silently capture current screen as compressed JPEG Base64 for Gemini Vision (Android 11+!). */
+        fun captureScreenJpegBase64(): String? {
+            val svc = instance ?: return null
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+            val latch = CountDownLatch(1)
+            var b64: String? = null
+            try {
+                svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            if (hw != null) {
+                                val sw = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                hw.recycle()
+                                if (sw != null) {
+                                    b64 = compressBitmapToBase64(sw, 1024, 74)
+                                    sw.recycle()
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            try { screenshot.hardwareBuffer.close() } catch (_: Exception) {}
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                })
+                latch.await(4500, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {}
+            return b64
+        }
+
+        private fun compressBitmapToBase64(bmp: Bitmap, maxSide: Int, quality: Int): String {
+            val w = bmp.width
+            val h = bmp.height
+            val scaled = if (w > maxSide || h > maxSide) {
+                val ratio = maxSide.toFloat() / maxOf(w, h).toFloat()
+                Bitmap.createScaledBitmap(bmp, (w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1), true)
+            } else bmp
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (scaled !== bmp) scaled.recycle()
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         }
 
         fun heartCurrentOrApp(targetApp: String?): SocialResult {
@@ -721,5 +796,328 @@ class MipuAutoOpenService : AccessibilityService() {
             }
         }
         return SocialResult(false, "Em chưa nhận diện được ứng dụng cần lưu bài viết ạ.")
+    }
+
+    // ---------------- 4. ZALO AUTO-OPEN & SEND ----------------
+
+    private fun doOpenZaloAndSelect(recipientRaw: String): SocialResult {
+        val recipient = recipientRaw.trim(' ', '.', ',', '!', '?')
+        if (recipient.isEmpty()) {
+            return SocialResult(false, "Chủ nhân muốn em vào Zalo nhắn cho ai nè?")
+        }
+        val zaloPkgs = listOf("com.zing.zalo")
+        if (!launchPackageIfNeeded(zaloPkgs, 2800L)) {
+            return SocialResult(false, "Em chưa thấy ứng dụng Zalo trên máy, chủ nhân kiểm tra cài Zalo giúp em nhé!")
+        }
+
+        val normTarget = normVi(recipient)
+        val targetTokens = normTarget.split(" ").filter { it.length >= 2 }
+        val h = screenHeight()
+
+        // Check if already inside this person's Zalo chat!
+        val initNodes = allVisibleNodes()
+        val hasBottomChatInput = initNodes.any { n ->
+            val cls = n.className?.toString() ?: ""
+            val b = nodeBounds(n)
+            cls.contains("EditText", true) && b.top > h * 0.45f
+        }
+        if (hasBottomChatInput) {
+            val headerMatches = initNodes.any { n ->
+                val b = nodeBounds(n)
+                b.top < h * 0.18f && matchesRecipient(normVi(nodeLabel(n)), normTarget, targetTokens)
+            }
+            if (headerMatches) {
+                return SocialResult(true, "Em đang ở ngay khung chat Zalo với $recipient rồi nè!")
+            }
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            Thread.sleep(650)
+        }
+
+        // Step 1: Tap Zalo top search bar ("Tìm kiếm" / "Search")
+        var searchField: AccessibilityNodeInfo? = null
+        for (attempt in 1..2) {
+            val nodes = allVisibleNodes()
+            val searchTrigger = nodes.firstOrNull { n ->
+                val b = nodeBounds(n)
+                val lbl = normVi(nodeLabel(n))
+                b.top < h * 0.25f && !b.isEmpty && (
+                    lbl.contains("tim kiem") || lbl.contains("search") ||
+                        (n.className?.toString()?.contains("EditText", true) == true)
+                    )
+            }
+            if (searchTrigger != null) {
+                clickNodeOrTap(searchTrigger)
+                Thread.sleep(600)
+                val afterNodes = allVisibleNodes()
+                searchField = afterNodes.firstOrNull { n ->
+                    val cls = n.className?.toString() ?: ""
+                    val b = nodeBounds(n)
+                    cls.contains("EditText", true) && b.top < h * 0.28f
+                }
+                if (searchField != null) break
+            } else if (attempt == 1) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                Thread.sleep(550)
+            }
+        }
+
+        if (searchField == null) {
+            return SocialResult(false, "Em đã mở Zalo nhưng chưa thấy ô Tìm kiếm, chủ nhân bấm vào cuộc trò chuyện với $recipient giúp em nhé!")
+        }
+
+        setNodeTextReliable(searchField, recipient)
+        Thread.sleep(1150)
+
+        // Step 2: Select best matching contact row in Zalo results
+        val resultNodes = allVisibleNodes()
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = 0
+        for (n in resultNodes) {
+            val cls = n.className?.toString() ?: ""
+            if (cls.contains("EditText", true)) continue
+            val b = nodeBounds(n)
+            if (b.isEmpty || b.top < h * 0.14f || b.top > h * 0.86f) continue
+            val lbl = normVi(nodeLabel(n))
+            if (lbl.isEmpty() || lbl.contains("tim kiem") || lbl.contains("search") || lbl.contains("official account")) continue
+            val score = scoreRecipientMatch(lbl, normTarget, targetTokens)
+            if (score > bestScore) {
+                bestScore = score
+                bestNode = n
+            }
+        }
+
+        if (bestNode == null) {
+            return SocialResult(false, "Em đã gõ tên $recipient trên Zalo nhưng chưa thấy kết quả khớp, chủ nhân chạm chọn người muốn nhắn giúp em nha!")
+        }
+
+        clickNodeOrTap(bestNode)
+        Thread.sleep(900)
+        return SocialResult(true, "Em đã vào Zalo mở khung chat với $recipient rồi nè!")
+    }
+
+    private fun doTypeAndSendZalo(messageRaw: String): SocialResult {
+        val msg = messageRaw.trim()
+        if (msg.isEmpty()) return SocialResult(false, "Chủ nhân muốn nhắn nội dung gì trên Zalo nè?")
+
+        val h = screenHeight()
+        val w = screenWidth()
+        var inputNode: AccessibilityNodeInfo? = null
+        for (tryIdx in 1..3) {
+            val nodes = allVisibleNodes()
+            inputNode = nodes.firstOrNull { n ->
+                val cls = n.className?.toString() ?: ""
+                val b = nodeBounds(n)
+                cls.contains("EditText", true) && b.top > h * 0.35f
+            } ?: nodes.firstOrNull { n ->
+                val b = nodeBounds(n)
+                val lbl = normVi(nodeLabel(n))
+                b.top > h * 0.55f && (lbl.contains("tin nhan") || lbl.contains("message") || lbl.contains("nhan tin"))
+            }
+            if (inputNode != null) break
+            Thread.sleep(350)
+        }
+
+        val targetInput = inputNode
+            ?: return SocialResult(false, "Em chưa thấy ô nhập tin nhắn Zalo, chủ nhân mở đúng khung chat rồi nói lại giúp em nhé!")
+
+        if (!setNodeTextReliable(targetInput, msg)) {
+            return SocialResult(false, "Em chưa gõ được vào ô tin nhắn Zalo lúc này ạ.")
+        }
+        Thread.sleep(320)
+
+        val afterNodes = allVisibleNodes()
+        val inputBounds = nodeBounds(targetInput)
+        val sendBtn = afterNodes.firstOrNull { n ->
+            val cls = n.className?.toString() ?: ""
+            if (cls.contains("EditText", true)) return@firstOrNull false
+            val b = nodeBounds(n)
+            val lbl = normVi(nodeLabel(n))
+            !b.isEmpty && b.left > w * 0.68f && b.top > h * 0.35f && (
+                lbl == "gui" || lbl == "send" || lbl.contains("gui tin") || lbl.contains("send")
+                )
+        }
+
+        val sent = if (sendBtn != null) {
+            clickNodeOrTap(sendBtn)
+        } else {
+            val tapY = if (!inputBounds.isEmpty) inputBounds.exactCenterY() else h * 0.92f
+            dispatchTap(w * 0.93f, tapY)
+        }
+
+        return if (sent) {
+            SocialResult(true, "Em đã gửi tin nhắn Zalo \"$msg\" rồi nè!")
+        } else {
+            SocialResult(false, "Em đã gõ sẵn tin nhắn trên Zalo rồi, chủ nhân bấm nút Gửi giúp em nhé!")
+        }
+    }
+
+    // ---------------- 5. AUTO COMMENT ON FACEBOOK, INSTAGRAM & TIKTOK ----------------
+
+    private fun doCommentPost(requestedApp: String?, commentRaw: String): SocialResult {
+        val comment = commentRaw.trim()
+        if (comment.isEmpty()) return SocialResult(false, "Chủ nhân muốn bình luận nội dung gì nè?")
+
+        val platform = detectSocialPlatform(requestedApp)
+        if (platform == "unknown") {
+            return SocialResult(false, "Chủ nhân đang chưa mở Facebook, Instagram hay TikTok á! Chủ nhân mở bài viết muốn bình luận rồi nói lại nhé.")
+        }
+
+        val w = screenWidth()
+        val h = screenHeight()
+
+        when (platform) {
+            "facebook" -> {
+                if (!launchPackageIfNeeded(listOf("com.facebook.katana", "com.facebook.lite"), 2400L)) {
+                    return SocialResult(false, "Em chưa thấy ứng dụng Facebook trên máy ạ.")
+                }
+                val nodes = allVisibleNodes()
+                // If comment box isn't open yet, tap the "Bình luận" / "Comment" button first!
+                var commentBox = nodes.firstOrNull { n ->
+                    val cls = n.className?.toString() ?: ""
+                    val b = nodeBounds(n)
+                    cls.contains("EditText", true) && b.top > h * 0.35f
+                }
+                if (commentBox == null) {
+                    val cmtBtn = nodes.firstOrNull { n ->
+                        val b = nodeBounds(n)
+                        val lbl = normVi(nodeLabel(n))
+                        !b.isEmpty && b.top in (h * 0.16f).toInt()..(h * 0.92f).toInt() &&
+                            (lbl == "binh luan" || lbl == "comment" || lbl.startsWith("binh luan") || lbl.startsWith("comment") || lbl.contains("viet binh luan"))
+                    }
+                    if (cmtBtn != null) {
+                        clickNodeOrTap(cmtBtn)
+                        Thread.sleep(750)
+                    }
+                    val after = allVisibleNodes()
+                    commentBox = after.firstOrNull { n ->
+                        val cls = n.className?.toString() ?: ""
+                        val b = nodeBounds(n)
+                        cls.contains("EditText", true) && b.top > h * 0.30f
+                    }
+                }
+                if (commentBox == null) {
+                    return SocialResult(false, "Em chưa thấy ô viết bình luận trên Facebook, chủ nhân bấm mở phần bình luận bài viết giúp em nha!")
+                }
+                setNodeTextReliable(commentBox, comment)
+                Thread.sleep(350)
+                val postNodes = allVisibleNodes()
+                val cb = nodeBounds(commentBox)
+                val sendBtn = postNodes.firstOrNull { n ->
+                    val cls = n.className?.toString() ?: ""
+                    if (cls.contains("EditText", true)) return@firstOrNull false
+                    val b = nodeBounds(n)
+                    val lbl = normVi(nodeLabel(n))
+                    !b.isEmpty && b.left > w * 0.68f && b.top > h * 0.30f &&
+                        (lbl == "gui" || lbl == "send" || lbl == "dang" || lbl == "post" || lbl.contains("gui binh luan"))
+                }
+                val ok = if (sendBtn != null) clickNodeOrTap(sendBtn) else dispatchTap(w * 0.93f, if (!cb.isEmpty) cb.exactCenterY() else h * 0.90f)
+                return SocialResult(ok, if (ok) "Em đã bình luận \"$comment\" trên Facebook cho chủ nhân rồi nè!" else "Em đã gõ bình luận sẵn rồi, chủ nhân bấm Gửi giúp em nhé!")
+            }
+
+            "instagram" -> {
+                if (!launchPackageIfNeeded(listOf("com.instagram.android"), 2400L)) {
+                    return SocialResult(false, "Em chưa thấy ứng dụng Instagram trên máy ạ.")
+                }
+                val nodes = allVisibleNodes()
+                var commentBox = nodes.firstOrNull { n ->
+                    val cls = n.className?.toString() ?: ""
+                    val b = nodeBounds(n)
+                    cls.contains("EditText", true) && b.top > h * 0.35f
+                }
+                if (commentBox == null) {
+                    val cmtBtn = nodes.firstOrNull { n ->
+                        val vid = n.viewIdResourceName?.lowercase() ?: ""
+                        val lbl = normVi(nodeLabel(n))
+                        val b = nodeBounds(n)
+                        !b.isEmpty && b.top in (h * 0.14f).toInt()..(h * 0.92f).toInt() && (
+                            vid.endsWith("row_feed_button_comment") || vid.endsWith("comment_button") ||
+                                lbl == "binh luan" || lbl == "comment" || lbl.startsWith("binh luan ")
+                            )
+                    }
+                    if (cmtBtn != null) {
+                        clickNodeOrTap(cmtBtn)
+                        Thread.sleep(750)
+                    }
+                    commentBox = allVisibleNodes().firstOrNull { n ->
+                        val cls = n.className?.toString() ?: ""
+                        val b = nodeBounds(n)
+                        cls.contains("EditText", true) && b.top > h * 0.30f
+                    }
+                }
+                if (commentBox == null) {
+                    return SocialResult(false, "Em chưa thấy ô thêm bình luận trên Instagram lúc này ạ.")
+                }
+                setNodeTextReliable(commentBox, comment)
+                Thread.sleep(350)
+                val postBtn = allVisibleNodes().firstOrNull { n ->
+                    val cls = n.className?.toString() ?: ""
+                    if (cls.contains("EditText", true)) return@firstOrNull false
+                    val b = nodeBounds(n)
+                    val lbl = normVi(nodeLabel(n))
+                    !b.isEmpty && b.left > w * 0.68f && b.top > h * 0.30f &&
+                        (lbl == "dang" || lbl == "post" || lbl == "gui" || lbl == "send")
+                }
+                val cb = nodeBounds(commentBox)
+                val ok = if (postBtn != null) clickNodeOrTap(postBtn) else dispatchTap(w * 0.91f, if (!cb.isEmpty) cb.exactCenterY() else h * 0.90f)
+                return SocialResult(ok, if (ok) "Em đã đăng bình luận \"$comment\" trên Instagram cho chủ nhân rồi nè!" else "Em đã gõ sẵn bình luận trên Instagram, chủ nhân bấm Đăng giúp em nhé!")
+            }
+
+            "tiktok" -> {
+                if (!launchPackageIfNeeded(listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"), 2400L)) {
+                    return SocialResult(false, "Em chưa thấy ứng dụng TikTok trên máy ạ.")
+                }
+                val nodes = allVisibleNodes()
+                var commentBox = nodes.firstOrNull { n ->
+                    val cls = n.className?.toString() ?: ""
+                    val b = nodeBounds(n)
+                    cls.contains("EditText", true) && b.top > h * 0.35f
+                }
+                if (commentBox == null) {
+                    val cmtBtn = nodes.firstOrNull { n ->
+                        val b = nodeBounds(n)
+                        val lbl = normVi(nodeLabel(n))
+                        !b.isEmpty && b.left > w * 0.72f && b.top in (h * 0.25f).toInt()..(h * 0.88f).toInt() &&
+                            (lbl.contains("binh luan") || lbl.contains("comment"))
+                    }
+                    if (cmtBtn != null) {
+                        clickNodeOrTap(cmtBtn)
+                        Thread.sleep(800)
+                    }
+                    // Tap "Thêm bình luận..." bar at bottom of TikTok comment sheet
+                    val sheetNodes = allVisibleNodes()
+                    val addBar = sheetNodes.firstOrNull { n ->
+                        val b = nodeBounds(n)
+                        val lbl = normVi(nodeLabel(n))
+                        b.top > h * 0.75f && (lbl.contains("them binh luan") || lbl.contains("add comment") || n.className?.toString()?.contains("EditText", true) == true)
+                    }
+                    if (addBar != null) {
+                        clickNodeOrTap(addBar)
+                        Thread.sleep(450)
+                    }
+                    commentBox = allVisibleNodes().firstOrNull { n ->
+                        val cls = n.className?.toString() ?: ""
+                        val b = nodeBounds(n)
+                        cls.contains("EditText", true) && b.top > h * 0.25f
+                    }
+                }
+                if (commentBox == null) {
+                    return SocialResult(false, "Em chưa thấy ô nhập bình luận trên TikTok lúc này ạ.")
+                }
+                setNodeTextReliable(commentBox, comment)
+                Thread.sleep(350)
+                val sendBtn = allVisibleNodes().firstOrNull { n ->
+                    val cls = n.className?.toString() ?: ""
+                    if (cls.contains("EditText", true)) return@firstOrNull false
+                    val b = nodeBounds(n)
+                    val lbl = normVi(nodeLabel(n))
+                    !b.isEmpty && b.left > w * 0.72f && b.top > h * 0.25f &&
+                        (lbl == "gui" || lbl == "send" || lbl == "dang" || lbl == "post" || lbl.contains("gui binh luan"))
+                }
+                val cb = nodeBounds(commentBox)
+                val ok = if (sendBtn != null) clickNodeOrTap(sendBtn) else dispatchTap(w * 0.92f, if (!cb.isEmpty) cb.exactCenterY() else h * 0.88f)
+                return SocialResult(ok, if (ok) "Em đã bình luận \"$comment\" trên video TikTok này rồi nè!" else "Em đã gõ sẵn bình luận trên TikTok rồi, chủ nhân bấm Gửi giúp em nhé!")
+            }
+        }
+        return SocialResult(false, "Em chưa nhận diện được ứng dụng để bình luận ạ.")
     }
 }

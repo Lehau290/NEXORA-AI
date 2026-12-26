@@ -41,6 +41,8 @@ class MipuBackgroundService : Service() {
         const val ACTION_ALARM_STOP_AWAKE = "com.nexora.mipu.ACTION_ALARM_STOP_AWAKE"
         const val ACTION_TEST_ALARM_10S = "com.nexora.mipu.ACTION_TEST_ALARM_10S"
         const val ACTION_CANCEL_ALARM = "com.nexora.mipu.ACTION_CANCEL_ALARM"
+        const val ACTION_INCOMING_MESSAGE = "com.nexora.mipu.ACTION_INCOMING_MESSAGE"
+        const val ACTION_REMINDER_TRIGGER = "com.nexora.mipu.ACTION_REMINDER_TRIGGER"
         const val EXTRA_TEXT = "extra_text"
         const val PREFS_NAME = "mipu_prefs"
         const val KEY_AUTOSTART = "background_enabled"
@@ -63,6 +65,10 @@ class MipuBackgroundService : Service() {
     private lateinit var alarmManager: MipuAlarmManager
     private lateinit var contactCaller: MipuContactCaller
     private lateinit var locationWeather: MipuLocationWeather
+    private lateinit var memoryStore: MipuMemoryStore
+    private lateinit var visionEngine: MipuVisionEngine
+    private lateinit var deviceControl: MipuDeviceControl
+    private lateinit var crossDeviceBridge: MipuCrossDeviceBridge
     private lateinit var brain: MipuBrain
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -89,7 +95,14 @@ class MipuBackgroundService : Service() {
         alarmManager = MipuAlarmManager(this)
         contactCaller = MipuContactCaller(this)
         locationWeather = MipuLocationWeather(this)
-        brain = MipuBrain(this, appLauncher, voicePlayer, alarmManager, contactCaller, locationWeather)
+        memoryStore = MipuMemoryStore(this)
+        visionEngine = MipuVisionEngine(this)
+        deviceControl = MipuDeviceControl(this, appLauncher, voicePlayer)
+        crossDeviceBridge = MipuCrossDeviceBridge(locationWeather, memoryStore)
+        brain = MipuBrain(
+            this, appLauncher, voicePlayer, alarmManager, contactCaller,
+            locationWeather, memoryStore, visionEngine, deviceControl, crossDeviceBridge
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -187,6 +200,24 @@ class MipuBackgroundService : Service() {
                     manualCommands.offer(txt)
                     audioEngine.requestStop()
                 }
+                if (!running) startForegroundAndLoop(skipStartupGreeting = true)
+                return START_STICKY
+            }
+            ACTION_INCOMING_MESSAGE -> {
+                val app = intent.getStringExtra("msg_app") ?: "Tin nhắn"
+                val sender = intent.getStringExtra("msg_sender") ?: "Ai đó"
+                val text = intent.getStringExtra("msg_text") ?: ""
+                if (text.isNotEmpty() && running) {
+                    manualCommands.offer("__INCOMING__|$app|$sender|$text")
+                    audioEngine.requestStop()
+                }
+                return START_STICKY
+            }
+            ACTION_REMINDER_TRIGGER -> {
+                val label = intent.getStringExtra(MipuAlarmReceiver.EXTRA_LABEL) ?: "tới giờ công việc đã hẹn"
+                val rid = intent.getIntExtra(MipuAlarmReceiver.EXTRA_REMINDER_ID, 0)
+                manualCommands.offer("__REMINDER__|$rid|$label")
+                audioEngine.requestStop()
                 if (!running) startForegroundAndLoop(skipStartupGreeting = true)
                 return START_STICKY
             }
@@ -344,11 +375,17 @@ class MipuBackgroundService : Service() {
         MipuStateBus.isAlarmActive = false
         MipuStateBus.inConversation = false
         MipuStateBus.updateStatus("☀️ Chúc chủ nhân một ngày làm việc thật vui vẻ!")
-        MipuStateBus.log("✅ Đã tắt báo thức -> Mipu chúc: \"$ALARM_GOOD_DAY_TEXT\"")
+        MipuStateBus.log("✅ Đã tắt báo thức -> Mipu chúc & điểm tin buổi sáng!")
         voicePlayer.playChime(523.0, 880.0, 75)
         voicePlayer.speakBlocking(ALARM_GOOD_DAY_TEXT)
+        // Automatic 15-second Morning Daily Briefing (Exact weather + Today's reminders + Top 2 VN news!)
+        try {
+            val briefing = crossDeviceBridge.buildMorningBriefing()
+            MipuStateBus.log("☀️ Điểm tin buổi sáng: $briefing")
+            voicePlayer.speakBlocking(briefing)
+        } catch (_: Exception) {}
         updateNotif("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
-        Thread.sleep(260)
+        Thread.sleep(200)
     }
 
     private fun runMicAndSpeakerHardwareTest() {
@@ -492,6 +529,12 @@ class MipuBackgroundService : Service() {
                     }
                     conn.responseCode
                     conn.disconnect()
+                    // Auto low-battery alert once when battery drops below 15% unplugged!
+                    val lowBatMsg = deviceControl.checkLowBatteryAlertOnce()
+                    if (lowBatMsg != null && !MipuStateBus.isAlarmActive) {
+                        manualCommands.offer("__ALERT_SPEAK__|$lowBatMsg")
+                        audioEngine.requestStop()
+                    }
                 } catch (_: Exception) {}
                 tick++
                 try { Thread.sleep(540_000L) } catch (_: InterruptedException) { break }
@@ -566,12 +609,52 @@ class MipuBackgroundService : Service() {
                             continue
                         }
                         else -> {
+                            if (manual.startsWith("__INCOMING__|")) {
+                                val parts = manual.split("|", limit = 4)
+                                if (parts.size == 4) {
+                                    val app = parts[1]
+                                    val sender = parts[2]
+                                    val msgTxt = parts[3]
+                                    val announce = "$sender vừa nhắn trên $app: $msgTxt. Chủ nhân có muốn em nhắn lại không nè?"
+                                    MipuStateBus.updateStatus("📩 Tin nhắn mới từ $sender ($app)")
+                                    brain.markPendingIncomingReply(app, sender)
+                                    voicePlayer.playChime(659.0, 880.0, 50)
+                                    voicePlayer.speakBlocking(announce)
+                                    MipuStateBus.inConversation = true
+                                    convLastActivity = System.currentTimeMillis()
+                                    Thread.sleep(150)
+                                }
+                                continue
+                            }
+                            if (manual.startsWith("__REMINDER__|")) {
+                                val parts = manual.split("|", limit = 3)
+                                val rid = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                                val label = parts.getOrNull(2) ?: "tới giờ hẹn rồi ạ"
+                                if (rid > 0) memoryStore.removeReminderById(rid)
+                                wakeScreenBriefly()
+                                val say = "Chủ nhân ơi, tới giờ em nhắc việc rồi nè: $label! Chủ nhân nhớ làm nhé!"
+                                MipuStateBus.log("📌 Nhắc việc đến giờ: $label")
+                                voicePlayer.playChime(587.0, 880.0, 75)
+                                voicePlayer.speakBlocking(say)
+                                MipuStateBus.inConversation = true
+                                convLastActivity = System.currentTimeMillis()
+                                Thread.sleep(150)
+                                continue
+                            }
+                            if (manual.startsWith("__ALERT_SPEAK__|")) {
+                                val say = manual.removePrefix("__ALERT_SPEAK__|")
+                                MipuStateBus.log("🔋 $say")
+                                voicePlayer.playChime(523.0, 659.0, 60)
+                                voicePlayer.speakBlocking(say)
+                                Thread.sleep(150)
+                                continue
+                            }
                             MipuStateBus.log("Chủ nhân: $manual")
                             MipuStateBus.updateStatus("Mipu đang trả lời...")
                             val (_, pauseAfter) = brain.handleAndSpeak(manual)
                             MipuStateBus.inConversation = !pauseAfter
                             convLastActivity = System.currentTimeMillis()
-                            Thread.sleep(260)
+                            Thread.sleep(150)
                             continue
                         }
                     }

@@ -152,11 +152,11 @@ class MipuVoicePlayer(private val context: Context) {
             .trim()
     }
 
-    private fun downloadGoogleTts(clean: String, targetFile: File): Boolean {
+    private fun downloadGoogleTts(clean: String, targetFile: File, lang: String = "vi"): Boolean {
         var conn: HttpURLConnection? = null
         return try {
             val q = URLEncoder.encode(clean.take(200), "UTF-8")
-            val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=$q")
+            val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=$lang&q=$q")
             val c = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 4500
@@ -376,6 +376,25 @@ class MipuVoicePlayer(private val context: Context) {
         } catch (_: Exception) {}
         activePlayer = null
         try { androidTts?.stop() } catch (_: Exception) {}
+    }
+
+    /** Speak text in English (or Vietnamese) for 2-Way Live Interpreter & English Speaking Tutor! */
+    fun speakInLanguageBlocking(text: String, lang: String) {
+        if (lang == "vi") {
+            speakBlocking(text)
+            return
+        }
+        cancelled = false
+        val clean = cleanForSpeech(text)
+        if (clean.isEmpty()) return
+        val sentences = splitSentences(clean.take(500), 185)
+        for (s in sentences) {
+            if (cancelled) break
+            val tmp = File(cacheDir, "tmp_${lang}_${System.currentTimeMillis()}.mp3")
+            if (downloadGoogleTts(s, tmp, lang)) {
+                playMp3Blocking(tmp)
+            }
+        }
     }
 
     fun speakBlocking(text: String) {

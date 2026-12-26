@@ -30,6 +30,15 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- Jarvis v3.0: Camera Vision, Screen Brightness, Do Not Disturb, Wi-Fi & Bluetooth -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Discover & launch ALL installed Android apps (Zalo, TikTok, YouTube, Facebook, Games...) -->
     <uses-permission
@@ -77,6 +86,17 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/mipu_accessibility_config" />
+        </service>
+
+        <service
+            android:name=".MipuNotificationListenerService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="Mipu AI — Tự Đọc & Trả Lời Tin Nhắn"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
 
         <receiver

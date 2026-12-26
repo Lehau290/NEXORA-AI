@@ -356,6 +356,28 @@ def speak_female(text: str, use_cached_greeting: bool = False):
         log(f"TTS playback warning: {e}")
 
 
+def speak_female_lang(text: str, tl: str = "vi"):
+    """Speak text in Vietnamese or English (used by 2-Way Live Interpreter & English Speaking Tutor)."""
+    clean = clean_text_for_speech(text)
+    if not clean:
+        return
+    if tl == "vi":
+        speak_female(clean)
+        return
+    try:
+        audio_bytes = _synthesize_google_female_tts(clean[:380], tl=tl)
+        if not audio_bytes:
+            return
+        tmp_mp3 = CACHE_DIR / f"lang_{tl}_{int(time.time() * 1000)}_{threading.get_ident()}.mp3"
+        tmp_mp3.write_bytes(audio_bytes)
+        try:
+            play_mp3_file(tmp_mp3, cute_speed=1040)
+        finally:
+            tmp_mp3.unlink(missing_ok=True)
+    except Exception as e:
+        log(f"Lang TTS warning ({tl}): {e}")
+
+
 def preload_greeting():
     # Clean any leftover legacy WAV voice files so ONLY the single unified cute voice is ever used!
     for old_wav in CACHE_DIR.glob("*.wav"):
@@ -999,6 +1021,449 @@ def open_youtube_video_directly(query: str, opener=None) -> tuple[bool, str, str
     return False, clean_q, fallback_url
 
 
+# ==============================================================================
+# MIPU v3.0.0 JARVIS SUBSYSTEM ON WINDOWS PC (100% STANDALONE — NO LOCAL SERVER)
+# Long-Term Memory + Quick Notes + Timed Reminders + Screen Vision + Morning Briefing
+# + Battery + Routines + 2-Way Live Interpreter + Phone <-> PC Cloud Relay Poller
+# ==============================================================================
+_DEVICE_SYNC_TOKEN = "mipu_hau_29092006"
+_JARVIS_MEM_FILE = CACHE_DIR / "jarvis_memory.json"
+_JARVIS_MEM_LOCK = threading.Lock()
+_SPEECH_BG_LOCK = threading.Lock()
+_INTERPRETER_MODE: str | None = None  # None | "vi_en" | "en_tutor"
+
+
+def _load_jarvis_store() -> dict:
+    with _JARVIS_MEM_LOCK:
+        try:
+            if _JARVIS_MEM_FILE.exists():
+                raw = json.loads(_JARVIS_MEM_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return {
+                        "memories": list(raw.get("memories") or []),
+                        "notes": list(raw.get("notes") or []),
+                        "reminders": list(raw.get("reminders") or []),
+                    }
+        except Exception:
+            pass
+        return {"memories": [], "notes": [], "reminders": []}
+
+
+def _save_jarvis_store(store: dict):
+    with _JARVIS_MEM_LOCK:
+        try:
+            _JARVIS_MEM_FILE.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            log(f"Jarvis store save warning: {e}")
+
+
+def add_pc_memory(fact: str) -> str:
+    clean = (fact or "").strip(" ,.:;!?-")
+    if len(clean) < 2:
+        return "Chủ nhân muốn em ghi nhớ điều gì nè?"
+    store = _load_jarvis_store()
+    mems = [m for m in store["memories"] if m.get("text", "").lower() != clean.lower()]
+    mems.insert(0, {"text": clean[:240], "ts": time.time()})
+    store["memories"] = mems[:60]
+    _save_jarvis_store(store)
+    return f"Em đã ghi nhớ kỹ vào trí nhớ dài hạn rồi nè: \"{clean}\"! Lần sau em sẽ tự nhớ luôn nha chủ nhân."
+
+
+def forget_pc_memory(query: str) -> str:
+    q = (query or "").strip(" ,.:;!?-").lower()
+    if len(q) < 2:
+        return "Chủ nhân muốn em quên thông tin nào nè?"
+    store = _load_jarvis_store()
+    before = len(store["memories"])
+    store["memories"] = [m for m in store["memories"] if q not in m.get("text", "").lower()]
+    removed = before - len(store["memories"])
+    if removed > 0:
+        _save_jarvis_store(store)
+        return f"Dạ em đã xóa {removed} mục liên quan tới \"{query}\" khỏi trí nhớ rồi ạ!"
+    return f"Em không thấy mục nào liên quan tới \"{query}\" trong trí nhớ cả chủ nhân ơi."
+
+
+def get_pc_memories() -> list[str]:
+    return [m.get("text", "") for m in _load_jarvis_store()["memories"] if m.get("text")]
+
+
+def get_pc_memory_prompt_block() -> str:
+    mems = get_pc_memories()[:15]
+    if not mems:
+        return ""
+    lines = "\n".join(f"- {m}" for m in mems)
+    return f"BỘ NHỚ CÁ NHÂN DÀI HẠN VỀ CHỦ NHÂN (luôn nhớ và vận dụng thật tự nhiên):\n{lines}"
+
+
+def add_pc_note(content: str) -> str:
+    clean = (content or "").strip(" ,.:;!?-")
+    if len(clean) < 2:
+        return "Chủ nhân muốn ghi chú nội dung gì nè?"
+    store = _load_jarvis_store()
+    notes = store["notes"]
+    notes.insert(0, {"text": clean[:350], "date": datetime.now().strftime("%d/%m %H:%M"), "ts": time.time()})
+    store["notes"] = notes[:80]
+    _save_jarvis_store(store)
+    return f"Em đã lưu ghi chú nhanh rồi nè: \"{clean}\"! Lúc nào cần chủ nhân cứ bảo em đọc lại ghi chú nha."
+
+
+def search_pc_notes(query: str = "") -> str:
+    store = _load_jarvis_store()
+    notes = store["notes"]
+    if not notes:
+        return "Chủ nhân chưa có ghi chú nhanh nào hết nè. Chủ nhân thử nói Ghi chú nhanh kèm nội dung để em lưu nhé?"
+    q = (query or "").strip().lower()
+    matched = [n for n in notes if not q or q in n.get("text", "").lower()]
+    if not matched:
+        return f"Em không tìm thấy ghi chú nào có từ \"{query}\" cả. Ghi chú gần nhất của chủ nhân là: {notes[0]['text']}."
+    top = matched[:3]
+    joined = "; ".join(f"{n['text']} (lưu lúc {n.get('date', '')})" for n in top)
+    return f"Em tìm thấy ghi chú cho chủ nhân nè: {joined}. Chủ nhân có cần thêm ghi chú gì nữa không?"
+
+
+def parse_vi_reminder_time(text: str) -> tuple[float, str] | None:
+    """Parse Vietnamese time expressions: 'sau 15 phút', '5 giờ chiều', '7 giờ 30 sáng', '20 giờ 15'."""
+    low = (text or "").lower()
+    now = datetime.now()
+
+    # Relative: "sau X giờ / phút / giây"
+    rel_h = re.search(r"sau\s+(\d{1,2})\s*(?:giờ|tiếng)", low)
+    rel_m = re.search(r"sau\s+(\d{1,3})\s*phút", low)
+    rel_s = re.search(r"sau\s+(\d{1,3})\s*giây", low)
+    if rel_h or rel_m or rel_s:
+        total_s = (int(rel_h.group(1)) * 3600 if rel_h else 0) + (int(rel_m.group(1)) * 60 if rel_m else 0) + (int(rel_s.group(1)) if rel_s else 0)
+        if total_s > 0:
+            target_dt = now + timedelta(seconds=total_s)
+            task = re.sub(r"^(?:nhắc\s+(?:tôi|anh|em|mình)|đặt\s+nhắc\s+việc|hẹn\s+nhắc)\s*", "", text, flags=re.I)
+            task = re.sub(r"\bsau\s+\d+\s*(?:giờ|tiếng|phút|giây)(?:\s+nữa)?", "", task, flags=re.I).strip(" ,.:;!?-")
+            return target_dt.timestamp(), task or "Đến giờ chủ nhân hẹn rồi"
+
+    # Absolute: "5 giờ 30 chiều", "5 giờ rưỡi tối", "8 giờ sáng", "17 giờ"
+    abs_m = re.search(
+        r"(?:lúc\s+|vào\s+)?(\d{1,2})\s*(?:giờ|h|:)\s*(?:(rưỡi)|(\d{1,2})\s*(?:phút)?)?\s*(sáng|trưa|chiều|tối|đêm)?",
+        low,
+    )
+    if abs_m:
+        hour = int(abs_m.group(1))
+        minute = 30 if abs_m.group(2) else (int(abs_m.group(3)) if abs_m.group(3) else 0)
+        period = (abs_m.group(4) or "").strip()
+        if period in ("chiều", "tối", "đêm") and 1 <= hour <= 11:
+            hour += 12
+        elif period == "trưa" and 1 <= hour <= 4:
+            hour += 12
+        elif period == "sáng" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            target_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if "ngày mai" in low or target_dt <= now:
+                target_dt += timedelta(days=1)
+            task = re.sub(r"^(?:nhắc\s+(?:tôi|anh|em|mình)|đặt\s+nhắc\s+việc|hẹn\s+nhắc)\s*", "", text, flags=re.I)
+            task = re.sub(
+                r"(?:lúc\s+|vào\s+)?\d{1,2}\s*(?:giờ|h|:)\s*(?:rưỡi|\d{1,2}\s*(?:phút)?)?\s*(?:sáng|trưa|chiều|tối|đêm)?(?:\s+(?:hôm\s+nay|ngày\s+mai|nay))?",
+                "",
+                task,
+                count=1,
+                flags=re.I,
+            ).strip(" ,.:;!?-")
+            return target_dt.timestamp(), task or "Đến giờ hẹn rồi"
+    return None
+
+
+def schedule_pc_reminder(trigger_ts: float, task: str) -> str:
+    dt = datetime.fromtimestamp(trigger_ts)
+    hhmm = dt.strftime("%H:%M")
+    store = _load_jarvis_store()
+    rems = [r for r in store["reminders"] if not r.get("done") and r.get("trigger_ts", 0) > time.time() - 60]
+    rems.append({
+        "id": int(time.time() * 1000) % 100000000,
+        "trigger_ts": float(trigger_ts),
+        "hhmm": hhmm,
+        "task": (task or "Nhắc việc").strip()[:200],
+        "done": False,
+    })
+    rems.sort(key=lambda x: x["trigger_ts"])
+    store["reminders"] = rems[:40]
+    _save_jarvis_store(store)
+    return hhmm
+
+
+def get_today_pc_reminders_summary() -> str:
+    store = _load_jarvis_store()
+    now = time.time()
+    end_of_day = datetime.now().replace(hour=23, minute=59, second=59).timestamp()
+    due_today = [r for r in store["reminders"] if not r.get("done") and now - 30 <= r.get("trigger_ts", 0) <= end_of_day]
+    if not due_today:
+        return ""
+    return "; ".join(f"lúc {r['hhmm']} {r['task']}" for r in due_today[:5])
+
+
+def capture_pc_screen_jpeg_b64() -> str:
+    """Capture Windows primary desktop cleanly via native .NET System.Drawing (zero pip deps!) -> JPEG Base64."""
+    tmp_jpg = CACHE_DIR / f"screen_{int(time.time() * 1000)}.jpg"
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+        "$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "
+        "$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); "
+        "$g = [System.Drawing.Graphics]::FromImage($bmp); "
+        "$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); "
+        "$maxW = 1280; "
+        "if ($bmp.Width -gt $maxW) { "
+        "  $newH = [int]($bmp.Height * ($maxW / $bmp.Width)); "
+        "  $scaled = New-Object System.Drawing.Bitmap($maxW, $newH); "
+        "  $sg = [System.Drawing.Graphics]::FromImage($scaled); "
+        "  $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; "
+        "  $sg.DrawImage($bmp, 0, 0, $maxW, $newH); "
+        "  $sg.Dispose(); $bmp.Dispose(); $bmp = $scaled; "
+        "} "
+        f"$bmp.Save('{str(tmp_jpg)}', [System.Drawing.Imaging.ImageFormat]::Jpeg); "
+        "$g.Dispose(); $bmp.Dispose();"
+    )
+    try:
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+            creationflags=cf,
+            timeout=8,
+            check=True,
+        )
+        if tmp_jpg.exists() and tmp_jpg.stat().st_size > 1000:
+            return base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+    except Exception as e:
+        log(f"PC screen capture warning: {e}")
+    finally:
+        try:
+            tmp_jpg.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return ""
+
+
+def analyze_pc_screen_with_gemini(user_prompt: str) -> str:
+    """Capture PC desktop screen and ask Gemini Multimodal Vision to solve/translate/explain it."""
+    api_key = (Config.GEMINI_API_KEY or "").strip()
+    if not api_key:
+        return "Em chưa có khóa Gemini API nên chưa nhìn màn hình được chủ nhân ơi."
+    b64 = capture_pc_screen_jpeg_b64()
+    if not b64:
+        return "Em chưa chụp được ảnh màn hình lúc này, chủ nhân thử lại giúp em nhé!"
+
+    sys_guide = (
+        "Bạn là Mipu — trợ lý AI giọng nữ tiếng Việt siêu dễ thương, thông minh và chính xác. "
+        "Hãy nhìn thật kỹ ảnh chụp màn hình máy tính này và trả lời thẳng yêu cầu của chủ nhân bằng văn nói tiếng Việt tự nhiên, "
+        "ngắn gọn trong 3 đến 5 câu, KHÔNG dùng markdown hay ký tự đặc biệt. "
+        "Nếu có bài tập hãy giải và đọc đáp án chính xác; nếu là tiếng Anh hãy dịch dễ hiểu; cuối câu hỏi lại 1 câu thật dễ thương."
+    )
+    payload = {
+        "systemInstruction": {"parts": [{"text": sys_guide}]},
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": user_prompt or "Nhìn màn hình và giải thích ngắn gọn những gì đang hiển thị giúp tôi."},
+                {"inlineData": {"mimeType": "image/jpeg", "data": b64}},
+            ],
+        }],
+        "generationConfig": {"maxOutputTokens": 320, "temperature": 0.4},
+    }
+    for model in ("gemini-flash-latest", "gemini-flash-lite-latest"):
+        try:
+            r = _HTTP_SESSION.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
+                json=payload,
+                timeout=18,
+            )
+            if r.status_code == 200:
+                parts = (((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                txt = "".join(p.get("text", "") for p in parts).strip()
+                if txt:
+                    return txt
+        except Exception as e:
+            log(f"PC Vision warning ({model}): {e}")
+    return "Mạng Vision đang hơi chậm một chút, chủ nhân thử lại giúp em sau vài giây nha!"
+
+
+def fetch_vn_top_headlines(limit: int = 2) -> list[str]:
+    out = []
+    try:
+        r = _SIRI_SESSION.get(
+            "https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=5,
+        )
+        if r.status_code == 200:
+            for item_xml in re.findall(r"<item>([\s\S]*?)</item>", r.text)[:limit]:
+                m_t = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", item_xml)
+                if m_t:
+                    title = re.sub(r"\s*-\s*[^-]+$", "", m_t.group(1))
+                    title = re.sub(r"<[^>]+>", "", title).replace("&quot;", "").replace("&amp;", "&").strip()
+                    if len(title) >= 10:
+                        out.append(title[:110])
+    except Exception:
+        pass
+    return out
+
+
+def build_pc_morning_briefing() -> str:
+    parts = []
+    loc = get_current_pc_location(force_refresh=False)
+    snap = fetch_live_pc_weather_snapshot(loc)
+    if snap:
+        rain_tip = f"Khả năng mưa {snap['rain']} phần trăm nên ra ngoài nhớ mang áo mưa nha." if snap["rain"] >= 55 else f"Trời {snap['desc']}, khá dễ chịu."
+        parts.append(f"Tại {snap['label']}, nhiệt độ đang là {snap['temp_spoken']}. {rain_tip}")
+
+    rem_sum = get_today_pc_reminders_summary()
+    if rem_sum:
+        parts.append(f"Lịch nhắc việc hôm nay của chủ nhân gồm: {rem_sum}.")
+    else:
+        parts.append("Hôm nay chủ nhân chưa có lịch nhắc việc gấp nào.")
+
+    news = fetch_vn_top_headlines(2)
+    if news:
+        parts.append(f"Điểm nhanh tin nổi bật hôm nay: {'. Và tin thứ hai: '.join(news)}.")
+
+    return " ".join(parts) + " Chúc chủ nhân một ngày thật rực rỡ nha, chủ nhân muốn em mở nhạc hay đặt thêm nhắc việc gì không nè?"
+
+
+def get_pc_battery_status() -> str:
+    try:
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        out = subprocess.check_output(
+            [
+                "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+                "$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; "
+                "if ($b) { Write-Output \"$($b.EstimatedChargeRemaining)|$($b.BatteryStatus)\" } else { Write-Output 'DESKTOP' }",
+            ],
+            stderr=subprocess.DEVNULL,
+            creationflags=cf,
+            timeout=5,
+        ).decode("utf-8", errors="ignore").strip()
+        if out == "DESKTOP" or "|" not in out:
+            return "Máy tính của chủ nhân đang cắm nguồn trực tiếp không dùng pin ạ."
+        pct_s, st_s = out.split("|", 1)
+        pct = int(pct_s.strip())
+        charging = st_s.strip() in ("2", "6", "7", "8", "9")
+        status_txt = "đang cắm sạc" if charging else "không cắm sạc"
+        warn = " Pin hơi yếu rồi đó, chủ nhân cắm sạc sớm nha!" if (pct <= 15 and not charging) else ""
+        return f"Pin laptop hiện còn {pct} phần trăm và {status_txt} nè!{warn} Chủ nhân cần em kiểm tra gì nữa không?"
+    except Exception:
+        return "Em chưa đọc được phần trăm pin lúc này chủ nhân ơi."
+
+
+def handle_pc_interpreter_turn(heard: str, mode: str, stream_speak: bool = True) -> str:
+    """2-Way Live Vietnamese <-> English Interpreter or English Speaking Tutor on PC."""
+    provider = get_ai_provider("gemini")
+    if mode == "vi_en":
+        sys_p = (
+            "You are a fast 2-way Vietnamese <-> English live voice interpreter. "
+            "If the input is Vietnamese, translate naturally into English (lang='en'). "
+            "If the input is English, translate naturally into Vietnamese (lang='vi'). "
+            "Respond ONLY with raw JSON: {\"lang\":\"en\" or \"vi\", \"translation\":\"...\"}. No extra words."
+        )
+        try:
+            parts = list(provider.stream_generate([{"role": "user", "content": heard}], system_prompt=sys_p, model=Config.DEFAULT_AI_MODEL, max_tokens=150, temperature=0.25))
+            raw_out = "".join(parts).strip()
+            m_json = re.search(r"\{[\s\S]*\}", raw_out)
+            obj = json.loads(m_json.group(0)) if m_json else {}
+            lang = (obj.get("lang") or "en").strip().lower()
+            trans = (obj.get("translation") or raw_out).strip()
+            if stream_speak and trans:
+                speak_female_lang(trans, tl=("en" if lang.startswith("en") else "vi"))
+                return ""
+            return trans
+        except Exception as e:
+            log(f"Interpreter warning: {e}")
+            return "Em chưa dịch kịp câu vừa rồi, chủ nhân nói lại giúp em nha!"
+
+    # English Speaking Tutor ("en_tutor")
+    sys_p = (
+        "You are Mipu, a friendly encouraging English speaking tutor for a Vietnamese learner. "
+        "Reply ONLY with raw JSON: {\"english\":\"1-2 natural short English sentences replying and asking a follow-up question\", "
+        "\"tip_vi\":\"1 short cute Vietnamese tip or encouragement (under 18 words)\"}."
+    )
+    try:
+        parts = list(provider.stream_generate([{"role": "user", "content": heard}], system_prompt=sys_p, model=Config.DEFAULT_AI_MODEL, max_tokens=180, temperature=0.6))
+        raw_out = "".join(parts).strip()
+        m_json = re.search(r"\{[\s\S]*\}", raw_out)
+        obj = json.loads(m_json.group(0)) if m_json else {}
+        eng = (obj.get("english") or raw_out).strip()
+        tip = (obj.get("tip_vi") or "").strip()
+        if stream_speak:
+            if eng:
+                speak_female_lang(eng, tl="en")
+            if tip:
+                speak_female(tip)
+            return ""
+        return f"{eng} ({tip})" if tip else eng
+    except Exception as e:
+        log(f"English tutor warning: {e}")
+        return "Em chưa nghe rõ câu tiếng Anh vừa rồi, chủ nhân thử nói lại với em nha!"
+
+
+def _clean_remote_pc_cmd(raw_cmd: str) -> str:
+    """Strip redundant 'trên máy tính' from phone-relayed commands while preserving power commands ('tắt máy tính')."""
+    c = (raw_cmd or "").strip()
+    low = c.lower()
+    if re.search(r"(tắt\s+m[áấ]y|khởi\s+động\s+lại|ngủ|sleep|b[ậặ]t\s+m[áấ]y|đánh\s+thức|khóa\s+màn\s+hình|hủy\s+tắt)", low):
+        return c
+    cleaned = re.sub(r"\s+(?:trên|ở|của|cho)?\s*(?:máy\s+tính|laptop|\bpc\b)(?:\s+(?:giúp\s+tôi|cho\s+tôi|đi|nhé|nha))?$", "", c, flags=re.I).strip()
+    return cleaned or c
+
+
+def _start_pc_jarvis_background_workers():
+    """Start PC Timed Reminder Ticker (15s) + Cross-Device Phone -> PC Cloud Relay Poller (4s)."""
+    def _reminder_loop():
+        while True:
+            try:
+                store = _load_jarvis_store()
+                now = time.time()
+                fired = []
+                changed = False
+                for rem in store["reminders"]:
+                    if not rem.get("done") and rem.get("trigger_ts", 0) <= now:
+                        rem["done"] = True
+                        fired.append(rem)
+                        changed = True
+                if changed:
+                    _save_jarvis_store(store)
+                for rem in fired:
+                    msg = f"Dạ chủ nhân ơi, đến giờ nhắc việc rồi nè: {rem.get('task', '')}!"
+                    log(f"[Nhắc việc đến giờ]: {msg}")
+                    with _SPEECH_BG_LOCK:
+                        play_chime(659, 880, 90, 120)
+                        speak_female(msg)
+            except Exception as e:
+                log(f"Reminder loop warning: {e}")
+            time.sleep(15)
+
+    def _cross_device_poll_loop():
+        time.sleep(5)
+        while True:
+            try:
+                r = _SIRI_SESSION.get(
+                    f"{CLOUD_NEXORA_URL}/api/siri/device-cmd/poll",
+                    params={"target": "pc", "token": _DEVICE_SYNC_TOKEN},
+                    timeout=5,
+                )
+                if r.status_code == 200:
+                    cmds = (r.json() or {}).get("commands") or []
+                    for item in cmds:
+                        raw_cmd = (item.get("command") or "").strip()
+                        if not raw_cmd:
+                            continue
+                        exec_cmd = _clean_remote_pc_cmd(raw_cmd)
+                        log(f"[💻 Lệnh từ Điện thoại -> Máy tính]: {raw_cmd} => {exec_cmd}")
+                        with _SPEECH_BG_LOCK:
+                            play_chime(659, 988, 60, 80)
+                            reply = handle_command(exec_cmd, stream_speak=False)
+                            if reply:
+                                speak_female(reply)
+            except Exception:
+                pass
+            time.sleep(4)
+
+    threading.Thread(target=_reminder_loop, daemon=True).start()
+    threading.Thread(target=_cross_device_poll_loop, daemon=True).start()
+
+
 def handle_command(command: str, opener=None, media_ctrl=None, stream_speak: bool = False) -> str:
     reply = _handle_command_core(command, opener=opener, media_ctrl=media_ctrl, stream_speak=stream_speak)
     # Record local skill replies (time/date, weather, creator, media controls) into conversation memory
@@ -1026,6 +1491,20 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
     norm_cmd = POLITE_PREFIX_RE.sub("", cmd).strip() or cmd
     p = norm_cmd.lower()
 
+    # 0.9 2-Way Live Interpreter & English Tutor toggles + active turn handling
+    global _INTERPRETER_MODE
+    if re.search(r"(?:tắt|dừng|thoát)\s+(?:chế\s+độ\s+)?(?:phiên\s+dịch|dịch\s+trực\s+tiếp|luyện\s+(?:nói\s+)?tiếng\s+anh)", p):
+        _INTERPRETER_MODE = None
+        return "Em đã tắt chế độ phiên dịch và quay lại trò chuyện tiếng Việt bình thường với chủ nhân rồi nè!"
+    if re.search(r"(?:bật\s+)?(?:chế\s+độ\s+)?(?:phiên\s+dịch|dịch\s+trực\s+tiếp)(?:\s+việt\s*[-–]?\s*anh|\s+anh\s*[-–]?\s*việt|\s+2\s+chiều)?", p):
+        _INTERPRETER_MODE = "vi_en"
+        return "Em đã bật chế độ phiên dịch trực tiếp Việt Anh hai chiều rồi nè! Chủ nhân nói tiếng Việt em đọc ngay tiếng Anh và ngược lại nha. Muốn dừng chỉ cần nói Tắt phiên dịch ạ!"
+    if re.search(r"(?:luyện\s+nói\s+tiếng\s+anh|học\s+nói\s+tiếng\s+anh|tập\s+nói\s+tiếng\s+anh|giao\s+tiếp\s+tiếng\s+anh)", p):
+        _INTERPRETER_MODE = "en_tutor"
+        return "Tuyệt vời luôn! Em đã bật chế độ luyện nói tiếng Anh rồi nè. Hello! How are you doing today? Chủ nhân cứ trả lời bằng tiếng Anh nhé!"
+    if _INTERPRETER_MODE is not None and not re.search(r"(tắt\s+trợ\s+lý|hủy\s+tắt\s+máy|tắt\s+máy)", p):
+        return handle_pc_interpreter_turn(cmd, _INTERPRETER_MODE, stream_speak=stream_speak)
+
     # 1. Stop daemon command
     if any(k in p for k in ("tắt trợ lý ngầm", "dừng chạy ngầm", "tắt hẳn mipu", "tắt hẳn mi pu")):
         speak_female("Dạ em Mipu tạm tắt chế độ chạy ngầm đây ạ. Tạm biệt chủ nhân!")
@@ -1044,6 +1523,71 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         if "mấy giờ" in p or "bây giờ" in p:
             return f"Dạ bây giờ là {now.hour} giờ {now.minute:02d} phút, {days[now.weekday()]} ngày {now.day} tháng {now.month} năm {now.year} ạ."
         return f"Dạ hôm nay là {days[now.weekday()]}, ngày {now.day} tháng {now.month} năm {now.year} ạ."
+
+    # 2.5 JARVIS v3.0.0 PC SKILLS: Long-Term Memory, Quick Notes, Timed Reminders, Screen Vision, Morning Briefing, Battery & Routines
+    # 2.5a Long-Term Personal Memory
+    mem_add_m = re.search(r"(?:ghi\s+nhớ(?:\s+giúp\s+tôi|\s+cho\s+tôi)?|nhớ\s+giúp\s+tôi|lưu\s+vào\s+(?:trí\s+nhớ|bộ\s+nhớ))(?:\s+là)?\s+(.+)$", norm_cmd, re.I)
+    if mem_add_m:
+        return add_pc_memory(mem_add_m.group(1))
+    mem_forget_m = re.search(r"(?:quên\s+(?:chuyện|thông\s+tin|điều)|xóa\s+(?:trí\s+nhớ|bộ\s+nhớ)\s+về)\s+(.+?)(?:\s+đi|\s+nhé|\s+nha)?$", norm_cmd, re.I)
+    if mem_forget_m:
+        return forget_pc_memory(mem_forget_m.group(1))
+    if re.search(r"(?:bạn|em|mipu)\s+(?:đang\s+)?nhớ\s+(?:những\s+)?gì\s+về\s+tôi|xem\s+trí\s+nhớ", p):
+        mems = get_pc_memories()
+        if not mems:
+            return "Em chưa lưu điều cá nhân nào của chủ nhân hết nè! Chủ nhân thử nói Ghi nhớ giúp tôi là tôi thích gì đi để em nhớ nhé?"
+        return f"Em đang nhớ kỹ những điều này về chủ nhân nè: {'; '.join(mems[:5])}. Chủ nhân muốn em nhớ thêm gì nữa không?"
+
+    # 2.5b Quick Notes (check read/search BEFORE add so "Tìm ghi chú về..." never triggers add_note!)
+    if re.search(r"(?:đọc|xem|tìm|mở|kiểm\s+tra)\s+(?:lại\s+)?ghi\s+chú", p):
+        q_m = re.search(r"ghi\s+chú(?:\s+về|\s+của)?\s*(.*)$", norm_cmd, re.I)
+        q_note = re.sub(r"^(?:tôi|mình|nhanh)$", "", (q_m.group(1) if q_m else "").strip(), flags=re.I).strip()
+        return search_pc_notes(q_note)
+    note_add_m = re.search(r"^(?:ghi\s+chú(?:\s+nhanh)?|lưu\s+ghi\s+chú|tạo\s+ghi\s+chú|thêm\s+ghi\s+chú)(?:\s+là|\s*:)?\s+(.+)$", norm_cmd, re.I)
+    if note_add_m:
+        return add_pc_note(note_add_m.group(1))
+
+    # 2.5c Timed Reminders
+    if re.search(r"(?:có\s+lịch\s+nhắc\s+việc\s+nào|xem\s+nhắc\s+việc|lịch\s+nhắc\s+hôm\s+nay)", p):
+        rem_sum = get_today_pc_reminders_summary()
+        if not rem_sum:
+            return "Hôm nay chưa có lịch nhắc việc nào được đặt nè, chủ nhân muốn em nhắc việc gì không?"
+        return f"Lịch nhắc việc hôm nay của chủ nhân gồm: {rem_sum}. Chủ nhân có muốn đặt thêm nhắc việc nào nữa không?"
+    if re.search(r"^(?:nhắc\s+(?:tôi|anh|em|mình)|đặt\s+nhắc\s+việc|hẹn\s+nhắc)", p):
+        parsed_rem = parse_vi_reminder_time(norm_cmd)
+        if parsed_rem:
+            trig_ts, rem_task = parsed_rem
+            hhmm = schedule_pc_reminder(trig_ts, rem_task)
+            return f"Dạ em đã đặt lịch nhắc việc lúc {hhmm}: \"{rem_task}\" rồi nè! Đến đúng giờ em sẽ tự lên tiếng nhắc chủ nhân nhé."
+
+    # 2.5d PC Screen Vision (Gemini Multimodal)
+    if re.search(r"(nhìn\s+màn\s+hình|xem\s+màn\s+hình|chụp\s+màn\s+hình|giải\s+bài(?:\s+tập)?\s+trên\s+màn\s+hình|dịch\s+màn\s+hình|tóm\s+tắt\s+màn\s+hình|trên\s+màn\s+hình\s+(?:đang\s+có|là)\s+gì)", p):
+        if stream_speak:
+            speak_female("Chủ nhân chờ em chút, em đang nhìn màn hình và phân tích ngay đây ạ!")
+        return analyze_pc_screen_with_gemini(norm_cmd)
+
+    # 2.5e Morning Daily Briefing
+    if re.search(r"(tóm\s+tắt\s+buổi\s+sáng|điểm\s+tin(?:\s+hôm\s+nay|\s+buổi\s+sáng)?|bản\s+tin\s+(?:sáng|hôm\s+nay)|chào\s+buổi\s+sáng)", p):
+        return build_pc_morning_briefing()
+
+    # 2.5f Laptop Battery Check
+    if re.search(r"(pin\s+còn\s+bao\s+nhiêu|kiểm\s+tra\s+pin|mấy\s+phần\s+trăm\s+pin|phần\s+trăm\s+pin)", p):
+        return get_pc_battery_status()
+
+    # 2.5g PC Jarvis Routines (Focus Pomodoro + Sleep Routine)
+    if re.search(r"(chế\s+độ\s+(?:học\s+bài|làm\s+việc|tập\s+trung)|bật\s+pomodoro)", p):
+        pomo_ts = time.time() + 25 * 60
+        schedule_pc_reminder(pomo_ts, "Hết 25 phút tập trung Pomodoro rồi, chủ nhân nghỉ giải lao 5 phút uống nước nha!")
+        open_youtube_video_directly("nhạc lofi chill học bài không lời", opener=open_fn)
+        return "Em đã bật chế độ học bài tập trung cho chủ nhân rồi nè: hẹn đồng hồ Pomodoro 25 phút và mở sẵn nhạc Lofi chill trên YouTube luôn đó ạ! Chúc chủ nhân học thật hiệu quả nhé!"
+    if re.search(r"chế\s+độ\s+đi\s+ngủ", p):
+        if media_ctrl:
+            media_ctrl("close_video")
+            media_ctrl("volume_set", 20)
+        else:
+            close_youtube_tab_or_stop_media()
+            set_windows_volume_percent(20)
+        return "Em đã bật chế độ đi ngủ trên máy tính: tắt video và hạ âm lượng xuống 20 phần trăm rồi nè! Chủ nhân có muốn em đưa máy tính vào chế độ Sleep luôn không ạ?"
 
     # 2.75 Pin exact PC location by voice ("Tôi đang ở Biên Hòa, Đồng Nai", "Cập nhật vị trí tôi ở Quận 7")
     pin_m = re.search(
@@ -1463,6 +2007,9 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         "QUY TẮC TRUNG THỰC TUYỆT ĐỐI: KHÔNG BAO GIỜ bịa rằng em 'đang phát nhạc/video' hay 'đã mở ứng dụng' "
         "khi yêu cầu không đi qua trình điều khiển."
     )
+    _mem_ctx = get_pc_memory_prompt_block()
+    if _mem_ctx:
+        sys_prompt += "\n\n" + _mem_ctx
     if web_ctx:
         sys_prompt += "\n\n" + web_ctx
 
@@ -1628,6 +2175,18 @@ class ContinuousMicListener:
             pass
         return []
 
+    def _google_stt_top_with_conf(self, audio_data, lang: str) -> tuple[str, float]:
+        try:
+            raw = self.recognizer.recognize_google(audio_data, language=lang, show_all=True)
+            if isinstance(raw, dict) and raw.get("alternative"):
+                top = raw["alternative"][0]
+                txt = (top.get("transcript") or "").strip()
+                conf = float(top.get("confidence", 0.72))
+                return txt, conf
+        except Exception:
+            pass
+        return "", 0.0
+
     def listen_once(
         self,
         wait_timeout: float = 12.0,
@@ -1635,6 +2194,8 @@ class ContinuousMicListener:
         silence_stop_sec: float = 0.90,
         return_alternatives: bool = False,
         sensitive: bool = False,
+        bilingual: bool = False,
+        prefer_en: bool = False,
     ):
         """Record one clean soft-voice-ready utterance with adaptive VAD & studio RMS normalization."""
         speech_blocks = []
@@ -1708,6 +2269,18 @@ class ContinuousMicListener:
 
         audio_data = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
         try:
+            if bilingual:
+                f_vi = _STT_EXECUTOR.submit(self._google_stt_top_with_conf, audio_data, "vi-VN")
+                f_en = _STT_EXECUTOR.submit(self._google_stt_top_with_conf, audio_data, "en-US")
+                vi_txt, vi_c = f_vi.result(timeout=6.0)
+                en_txt, en_c = f_en.result(timeout=6.0)
+                if vi_txt and re.search(r"(tắt|dừng|thoát|tạm\s+biệt)", vi_txt, re.I):
+                    return vi_txt
+                if prefer_en and en_txt and en_c >= 0.55:
+                    return en_txt
+                if en_txt and (not vi_txt or en_c > vi_c + 0.04):
+                    return en_txt
+                return vi_txt or en_txt
             if return_alternatives:
                 # Standby mode: run vi-VN + en-US IN PARALLEL!
                 f_vi = _STT_EXECUTOR.submit(self._google_stt_alts, audio_data, "vi-VN", 8)
@@ -1734,8 +2307,9 @@ class ContinuousMicListener:
 
 def main():
     _mutex = ensure_single_instance()
-    log("=== NEXORA MIPU BACKGROUND DAEMON ĐÃ KHỞI ĐỘNG (CHẾ ĐỘ ĐỘC LẬP 24/7) ===")
+    log("=== NEXORA MIPU BACKGROUND DAEMON v3.0.0 JARVIS ĐÃ KHỞI ĐỘNG (CHẾ ĐỘ ĐỘC LẬP 24/7) ===")
     preload_greeting()
+    _start_pc_jarvis_background_workers()
 
     listener = ContinuousMicListener()
     # On fresh Windows boot, wait briefly until microphone device finishes initializing
@@ -1779,12 +2353,22 @@ def main():
                     wait_slice = 10.0
 
                 t_listen_start = time.time()
-                heard = listener.listen_once(
-                    wait_timeout=wait_slice,
-                    max_phrase_sec=12.0,
-                    silence_stop_sec=0.55,
-                    sensitive=True,
-                )
+                if _INTERPRETER_MODE is not None:
+                    heard = listener.listen_once(
+                        wait_timeout=wait_slice,
+                        max_phrase_sec=12.0,
+                        silence_stop_sec=0.65,
+                        sensitive=True,
+                        bilingual=True,
+                        prefer_en=(_INTERPRETER_MODE == "en_tutor"),
+                    )
+                else:
+                    heard = listener.listen_once(
+                        wait_timeout=wait_slice,
+                        max_phrase_sec=12.0,
+                        silence_stop_sec=0.55,
+                        sensitive=True,
+                    )
                 # Real Sleep detection ONLY if listen_once wall time jumped > 28s beyond max possible listen time!
                 if (time.time() - t_listen_start) > (wait_slice + 28.0):
                     log("[Phát hiện máy vừa thức dậy từ chế độ Sleep -> tự động khởi tạo lại Micro mượt mà]")

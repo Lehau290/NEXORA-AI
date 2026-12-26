@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import re
+import threading
 import time
 import wave
 from collections import OrderedDict
@@ -28,6 +29,12 @@ _WEATHER_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
 _RADIO_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
 _YOUTUBE_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
 _TTS_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+
+# Cross-Device Phone <-> PC Command Relay (works 24/7 over Render Cloud even when PC local server is OFF!)
+_DEVICE_SYNC_TOKEN = "mipu_hau_29092006"
+_DEVICE_CMD_LOCK = threading.Lock()
+_DEVICE_CMD_QUEUE: "dict[str, list[dict]]" = {}
+_DEVICE_CMD_TTL_SEC = 75.0
 
 
 def _cache_get(store: OrderedDict, key: str, ttl: float):
@@ -682,6 +689,48 @@ _MIPU_CREATOR_RE = re.compile(
 )
 
 
+@siri_bp.route("/device-cmd", methods=["POST"])
+def push_cross_device_command():
+    """Queue a voice command from Phone -> PC (or PC -> Phone) via Render Cloud Relay."""
+    data = request.get_json(silent=True) or {}
+    token = (data.get("token") or "").strip()
+    if token != _DEVICE_SYNC_TOKEN:
+        return jsonify({"success": False, "error": "Unauthorized device sync token."}), 403
+
+    target = (data.get("target") or "pc").strip().lower()[:24]
+    command = (data.get("command") or "").strip()[:300]
+    source = (data.get("source") or "android").strip()[:24]
+    if not command:
+        return jsonify({"success": False, "error": "Thiếu nội dung lệnh."}), 400
+
+    now = time.time()
+    with _DEVICE_CMD_LOCK:
+        q = [item for item in _DEVICE_CMD_QUEUE.get(target, []) if (now - item["ts"]) <= _DEVICE_CMD_TTL_SEC]
+        q.append({"ts": now, "command": command, "source": source})
+        if len(q) > 12:
+            q = q[-12:]
+        _DEVICE_CMD_QUEUE[target] = q
+        count = len(q)
+
+    return jsonify({"success": True, "target": target, "queued": count})
+
+
+@siri_bp.route("/device-cmd/poll", methods=["GET"])
+def poll_cross_device_commands():
+    """Poll & pop pending remote commands for target device (called every 4s by standalone PC Mipu)."""
+    token = (request.args.get("token") or "").strip()
+    if token != _DEVICE_SYNC_TOKEN:
+        return jsonify({"success": False, "error": "Unauthorized device sync token."}), 403
+
+    target = (request.args.get("target") or "pc").strip().lower()[:24]
+    now = time.time()
+    with _DEVICE_CMD_LOCK:
+        raw = _DEVICE_CMD_QUEUE.pop(target, [])
+        fresh = [item for item in raw if (now - item["ts"]) <= _DEVICE_CMD_TTL_SEC]
+
+    return jsonify({"success": True, "target": target, "commands": fresh})
+
+
 @siri_bp.route("/mipu-chat", methods=["POST"])
 def mipu_mobile_chat():
     """Low-latency SSE/JSON voice chat endpoint for Mipu Mobile/Tablet PWA (works independently of desktop server!)."""
@@ -690,6 +739,7 @@ def mipu_mobile_chat():
     history = data.get("history") or []
     device_name = (data.get("device") or "điện thoại Android").strip()[:60]
     location_context = (data.get("locationContext") or "").strip()[:320]
+    memory_context = (data.get("memoryContext") or "").strip()[:1200]
     want_stream = bool(data.get("stream", True))
 
     if not prompt:
@@ -752,6 +802,8 @@ def mipu_mobile_chat():
         "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói để hai bên trò chuyện qua lại thật vui! "
         f"THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, hãy luôn trả lời: \"{_MIPU_CREATOR_REPLY}\""
     )
+    if memory_context:
+        sys_prompt += "\n\n" + memory_context
     if web_ctx:
         sys_prompt += "\n\n" + web_ctx
 

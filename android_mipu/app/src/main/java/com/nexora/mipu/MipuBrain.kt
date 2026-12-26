@@ -31,7 +31,11 @@ class MipuBrain(
     private val voicePlayer: MipuVoicePlayer,
     private val alarmManager: MipuAlarmManager,
     private val contactCaller: MipuContactCaller,
-    private val locationWeather: MipuLocationWeather
+    private val locationWeather: MipuLocationWeather,
+    private val memoryStore: MipuMemoryStore,
+    private val visionEngine: MipuVisionEngine,
+    private val deviceControl: MipuDeviceControl,
+    private val crossDeviceBridge: MipuCrossDeviceBridge
 ) {
     companion object {
         const val CLOUD_BASE_URL = "https://nexora-ai-sprb.onrender.com"
@@ -41,8 +45,22 @@ class MipuBrain(
     }
 
     private var replyCounter = 0
+    @Volatile private var activeChatApp: String? = null // "messenger" | "zalo"
     @Volatile private var activeMessengerTarget: String? = null
+    @Volatile private var pendingIncomingApp: String? = null
+    @Volatile private var pendingIncomingSender: String? = null
+    @Volatile private var pendingIncomingUntilMs: Long = 0L
+    @Volatile private var awaitingIncomingReplyText: Boolean = false
+    @Volatile private var interpreterMode: Boolean = false
+    @Volatile private var englishTutorMode: Boolean = false
     private val waitScheduler = Executors.newSingleThreadScheduledExecutor()
+
+    fun markPendingIncomingReply(appName: String, sender: String) {
+        pendingIncomingApp = appName
+        pendingIncomingSender = sender
+        pendingIncomingUntilMs = System.currentTimeMillis() + 35_000L
+        awaitingIncomingReplyText = false
+    }
 
     private fun pickNatural(vararg options: String): String {
         replyCounter++
@@ -95,11 +113,17 @@ class MipuBrain(
         RegexOption.IGNORE_CASE
     )
     private val directShortcutRegex = Regex(
-        "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi)\\s+)*" +
+        "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi|mipu\\s+ơi)\\s+)*" +
         "(?:bật\\s+đèn\\s+pin|tắt\\s+đèn\\s+pin|" +
+        "máy\\s+đâu\\s+rồi|điện\\s+thoại\\s+đâu\\s+rồi|tìm\\s+điện\\s+thoại|thấy\\s+rồi|tìm\\s+thấy\\s+rồi|" +
         "về\\s+màn\\s+hình\\s+chính|chụp\\s+(?:ảnh\\s+)?màn\\s+hình|khóa\\s+màn\\s+hình|quay\\s+lại|" +
-        "(?:thả\\s+tim|tim\\s+bài|tim\\s+video|tim\\s+facebook|tim\\s+instagram|tim\\s+tik\\s*tok|lưu\\s+bài(?:\\s+viết)?|lưu\\s+yêu\\s+thích|lưu\\s+video|lướt\\s+tiếp|video\\s+tiếp\\s+theo).*|" +
-        "(?:vào\\s+|mở\\s+)?messenger\\s+nhắn.*|nhắn\\s+(?:tin\\s+)?messenger.*|" +
+        "(?:thả\\s+tim|tim\\s+bài|tim\\s+video|tim\\s+facebook|tim\\s+instagram|tim\\s+tik\\s*tok|lưu\\s+bài(?:\\s+viết)?|lưu\\s+yêu\\s+thích|lưu\\s+video|lướt\\s+tiếp|video\\s+tiếp\\s+theo|bình\\s+luận|comment).*|" +
+        "(?:vào\\s+|mở\\s+)?(?:messenger|zalo)\\s+nhắn.*|nhắn\\s+(?:tin\\s+)?(?:messenger|zalo).*|" +
+        "(?:nhìn\\s+màn\\s+hình|giải\\s+bài\\s+trên\\s+màn\\s+hình|dịch\\s+màn\\s+hình|chụp\\s+ảnh\\s+xem).*|" +
+        "chế\\s+độ\\s+(?:đi\\s+ngủ|lái\\s+xe|học\\s+bài|làm\\s+việc|tập\\s+trung).*|" +
+        "(?:bật|tắt)\\s+(?:chế\\s+độ\\s+)?(?:không\\s+làm\\s+phiền|wi-?fi|bluetooth|4g|tự\\s+đọc\\s+tin\\s+nhắn|phiên\\s+dịch).*|" +
+        "(?:tăng|giảm|chỉnh|đặt)\\s+độ\\s+sáng.*|pin\\s+còn\\s+bao\\s+nhiêu|" +
+        "(?:tắt|ngủ|mở|tăng|giảm).*máy\\s+tính.*|" +
         "(?:cập\\s+nhật\\s+)?vị\\s+trí(?:\\s+hiện\\s+tại)?|tôi\\s+đang\\s+ở\\s+đâu|" +
         "nhiệt\\s+độ(?:\\s+(?:hiện\\s+tại|bây\\s+giờ|chỗ\\s+tôi(?:\\s+đang\\s+đứng)?|ở\\s+đây))?|bao\\s+nhiêu\\s+độ|" +
         "thời\\s+tiết(?:\\s+hôm\\s+nay|\\s+hiện\\s+tại)?|" +
@@ -192,6 +216,108 @@ class MipuBrain(
         if (raw.isEmpty()) return Pair("", false)
         val norm = politePrefixRegex.replace(raw, "").trim().ifEmpty { raw }
         val low = norm.lowercase()
+
+        // 0.1 FIND MY PHONE ("Mipu ơi máy đâu rồi?", "Tìm điện thoại", "Điện thoại đâu rồi")
+        if (Regex("(máy\\s+đâu\\s+rồi|điện\\s+thoại\\s+đâu\\s+rồi|tìm\\s+điện\\s+thoại|máy\\s+ở\\s+đâu\\s+rồi)").containsMatchIn(low)) {
+            deviceControl.triggerFindMyPhone()
+            return Pair("Em ở đây nè chủ nhân ơi!", false)
+        }
+        if (deviceControl.findPhoneActive && Regex("(thấy\\s+rồi|tìm\\s+thấy|tắt\\s+đi|ok\\s+rồi)").containsMatchIn(low)) {
+            deviceControl.stopFindMyPhone()
+            val rep = "Hí hí, chủ nhân tìm thấy máy rồi nè! Em tắt đèn nháy rồi nhé."
+            voicePlayer.speakBlocking(rep)
+            return Pair(rep, false)
+        }
+
+        // 0.2 PENDING INCOMING MESSAGE VOICE REPLY (Zalo / Messenger / SMS!)
+        val nowMs = System.currentTimeMillis()
+        if (pendingIncomingSender != null && nowMs <= pendingIncomingUntilMs) {
+            val sender = pendingIncomingSender!!
+            val appName = pendingIncomingApp ?: "tin nhắn"
+            if (Regex("^(?:không|khỏi|thôi|không\\s+cần|bỏ\\s+qua|để\\s+sau).*$").containsMatchIn(low)) {
+                pendingIncomingSender = null
+                awaitingIncomingReplyText = false
+                val rep = "Dạ vâng nè, vậy em không nhắn lại đâu ạ."
+                recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            }
+            if (awaitingIncomingReplyText) {
+                pendingIncomingSender = null
+                awaitingIncomingReplyText = false
+                val body = norm.replace(Regex("^(?:nhắn\\s+lại\\s+là|nhắn\\s+là|trả\\s+lời\\s+là|gửi\\s+là)\\s+", RegexOption.IGNORE_CASE), "").trim()
+                val (_, msg) = MipuNotificationListenerService.replyToLatestDirect(body)
+                recordTurn(raw, msg); MipuStateBus.log("📩 $msg"); voicePlayer.speakBlocking(msg); return Pair(msg, false)
+            }
+            val inlineReplyM = Regex("(?:có|ừ|ok|nhắn\\s+lại|trả\\s+lời|gửi\\s+lại)(?:\\s+(?:nhắn\\s+lại|nhắn|trả\\s+lời|gửi))?(?:\\s+(?:là|rằng|bảo|cho\\s+.*\\s+là))?\\s+(.+)$", RegexOption.IGNORE_CASE).find(norm)
+            if (Regex("^(?:có|ừ|ok|nhắn\\s+lại|trả\\s+lời|được)(?:\\s+(?:em|đi|nha|nhé|ạ))?$").matches(low)) {
+                awaitingIncomingReplyText = true
+                pendingIncomingUntilMs = System.currentTimeMillis() + 30_000L
+                val rep = "Dạ chủ nhân muốn em nhắn lại gì cho $sender trên $appName nè?"
+                recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            } else if (inlineReplyM != null && Regex("^(?:có|ừ|ok|nhắn\\s+lại|trả\\s+lời|gửi\\s+lại)").containsMatchIn(low)) {
+                pendingIncomingSender = null
+                awaitingIncomingReplyText = false
+                val body = inlineReplyM.groupValues[1].trim()
+                val (_, msg) = MipuNotificationListenerService.replyToLatestDirect(body)
+                recordTurn(raw, msg); MipuStateBus.log("📩 $msg"); voicePlayer.speakBlocking(msg); return Pair(msg, false)
+            }
+        } else if (pendingIncomingSender != null && nowMs > pendingIncomingUntilMs) {
+            pendingIncomingSender = null
+            awaitingIncomingReplyText = false
+        }
+
+        // Explicit reply to latest incoming message anytime ("Trả lời tin nhắn vừa rồi là...")
+        val explicitReplyM = Regex("(?:trả\\s+lời\\s+tin\\s+nhắn(?:\\s+vừa\\s+rồi|\\s+mới\\s+nhất)?|nhắn\\s+lại\\s+tin\\s+nhắn)\\s+(?:là|rằng|bảo)?\\s*(.+)$", RegexOption.IGNORE_CASE).find(norm)
+        if (explicitReplyM != null) {
+            val body = explicitReplyM.groupValues[1].trim()
+            val (_, msg) = MipuNotificationListenerService.replyToLatestDirect(body)
+            recordTurn(raw, msg); MipuStateBus.log("📩 $msg"); voicePlayer.speakBlocking(msg); return Pair(msg, false)
+        }
+        if (Regex("(bật|mở)\\s+(?:chế\\s+độ\\s+)?tự\\s+đọc\\s+tin\\s+nhắn").containsMatchIn(low)) {
+            MipuStateBus.autoReadMessagesEnabled = true
+            val rep = if (MipuNotificationListenerService.isConnected()) {
+                "Dạ em đã bật chế độ tự động đọc tin nhắn Zalo, Messenger và SMS đến rồi nè!"
+            } else {
+                "Em đã bật công tắc rồi, chủ nhân bấm Cấp Đủ Quyền Tự Động để bật Quyền Đọc Tin Nhắn cho Mipu nhé!"
+            }
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(tắt|dừng)\\s+(?:chế\\s+độ\\s+)?tự\\s+đọc\\s+tin\\s+nhắn").containsMatchIn(low)) {
+            MipuStateBus.autoReadMessagesEnabled = false
+            val rep = "Dạ em đã tắt tự động đọc tin nhắn đến rồi ạ."
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+
+        // 0.3 LIVE 2-WAY INTERPRETER (VIETNAMESE <-> ENGLISH) & ENGLISH SPEAKING TUTOR
+        if (Regex("(tắt|dừng|thoát)\\s+(?:chế\\s+độ\\s+)?(?:phiên\\s+dịch|dịch\\s+hai\\s+chiều|luyện\\s+(?:nói\\s+)?tiếng\\s+anh)|nói\\s+tiếng\\s+việt\\s+lại").containsMatchIn(low)) {
+            interpreterMode = false
+            englishTutorMode = false
+            MipuStateBus.activeModeText = ""
+            MipuStateBus.notifyChanged()
+            val rep = "Dạ em đã tắt chế độ tiếng Anh và quay về nói tiếng Việt bình thường với chủ nhân rồi nè!"
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(?:bật\\s+(?:chế\\s+độ\\s+)?|chế\\s+độ\\s+)?(?:phiên\\s+dịch(?:\\s+việt\\s*[-\\s]*anh|\\s+anh\\s*[-\\s]*việt|\\s+tiếng\\s+anh)?|dịch\\s+(?:trực\\s+tiếp\\s+)?hai\\s+chiều)").containsMatchIn(low)) {
+            interpreterMode = true
+            englishTutorMode = false
+            MipuStateBus.activeModeText = "🌐 Phiên dịch Việt ↔ Anh"
+            MipuStateBus.notifyChanged()
+            val rep = "Em đã bật Chế độ Phiên dịch 2 chiều Việt Anh rồi nè! Chủ nhân nói tiếng Việt em đọc ngay tiếng Anh, nói tiếng Anh em dịch ngay tiếng Việt luôn nha. Khi nào xong chỉ cần nói Tắt chế độ phiên dịch nhé!"
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(luyện\\s+(?:nói\\s+)?tiếng\\s+anh|tập\\s+nói\\s+tiếng\\s+anh|nói\\s+chuyện\\s+bằng\\s+tiếng\\s+anh)").containsMatchIn(low)) {
+            englishTutorMode = true
+            interpreterMode = false
+            MipuStateBus.activeModeText = "🇬🇧 Luyện nói Tiếng Anh"
+            MipuStateBus.notifyChanged()
+            val rep = "Yay, let's practice English together! Hi Master, how is your day going so far?"
+            recordTurn(raw, rep); MipuStateBus.log("🇬🇧 Mipu Tutor: $rep"); voicePlayer.speakInLanguageBlocking(rep, "en"); return Pair(rep, false)
+        }
+        if (interpreterMode) {
+            return handleInterpreterTurn(raw)
+        }
+        if (englishTutorMode) {
+            return handleEnglishTutorTurn(raw)
+        }
 
         // 1. Creator identity
         if (creatorRegex.containsMatchIn(norm)) {
@@ -291,12 +417,46 @@ class MipuBrain(
             recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, ok)
         }
 
-        // 2.72 Stop Messenger Dictation Mode ("dừng nhắn tin", "thôi không nhắn nữa", "thoát nhắn tin")
+        // 2.72 Stop Messenger / Zalo Dictation Mode ("dừng nhắn tin", "thôi không nhắn nữa", "thoát nhắn tin")
         if (activeMessengerTarget != null && Regex("(dừng\\s+nhắn\\s+tin|thôi\\s+không\\s+nhắn|thoát\\s+nhắn\\s+tin|nhắn\\s+xong\\s+rồi)").containsMatchIn(low)) {
             val who = activeMessengerTarget
             activeMessengerTarget = null
+            activeChatApp = null
             val rep = "Dạ vâng nè, em đã thoát chế độ nhắn tin cho $who rồi ạ! Chủ nhân muốn làm gì tiếp theo không nè?"
-            recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Messenger]: Đã thoát chế độ nhắn tin"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Chat]: Đã thoát chế độ nhắn tin"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+
+        // 2.725 Auto ZALO Messaging — One-shot OR Two-step Continuous Dictation!
+        val zaloOneShotM = Regex(
+            "(?:(?:vào|mở)\\s+zalo\\s+)?(?:nhắn\\s+tin|nhắn|gửi\\s+tin\\s+nhắn|gửi\\s+tin)(?:\\s+(?:trên|qua|bằng|ở)?\\s*zalo)?\\s+(?:cho|với|tới|đến)\\s+([^:,]+?)\\s+(?:là|rằng|nội\\s+dung(?:\\s+là)?|bảo|nói(?:\\s+là)?)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(norm)
+        if (zaloOneShotM != null && low.contains("zalo")) {
+            val recipient = zaloOneShotM.groupValues[1].replace(Regex("\\s+(?:trên|qua|ở)\\s+zalo$", RegexOption.IGNORE_CASE), "").trim(' ', '.', ',', '!', '?')
+            val textBody = zaloOneShotM.groupValues[2].trim()
+            if (recipient.isNotEmpty() && textBody.isNotEmpty()) {
+                val res = MipuAutoOpenService.openZaloAndSend(recipient, textBody)
+                if (res.ok) { activeMessengerTarget = recipient; activeChatApp = "zalo" }
+                val rep = if (res.ok) {
+                    "Em đã gửi Zalo cho $recipient tin nhắn \"$textBody\" rồi nè! Chủ nhân muốn nhắn tiếp gì nữa cứ đọc thẳng ra nhé."
+                } else res.message
+                recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Zalo -> $recipient]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            }
+        }
+        val zaloOpenChatM = Regex(
+            "(?:(?:vào|mở)\\s+zalo\\s+(?:để\\s+)?(?:nhắn(?:\\s+tin)?|nói\\s+chuyện|chat)\\s+(?:cho|với|tới|đến)|(?:nhắn(?:\\s+tin)?|chat)\\s+(?:trên\\s+|qua\\s+|ở\\s+)?zalo\\s+(?:cho|với|tới|đến))\\s+(.{1,40})$",
+            RegexOption.IGNORE_CASE
+        ).find(norm)
+        if (zaloOpenChatM != null) {
+            val recipient = zaloOpenChatM.groupValues[1].trim(' ', '.', ',', '!', '?')
+            if (recipient.isNotEmpty()) {
+                val res = MipuAutoOpenService.openZaloAndSelectContact(recipient)
+                if (res.ok) { activeMessengerTarget = recipient; activeChatApp = "zalo" }
+                val rep = if (res.ok) {
+                    "Em đã vào Zalo mở khung chat với $recipient rồi nè! Chủ nhân muốn nhắn gì cứ đọc, em gõ gửi nguyên văn luôn nha!"
+                } else res.message
+                recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Zalo]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            }
         }
 
         // 2.73 Auto Messenger Messaging — One-shot OR Two-step Continuous Dictation!
@@ -304,12 +464,12 @@ class MipuBrain(
             "(?:(?:vào|mở)\\s+messenger\\s+)?(?:nhắn\\s+tin|nhắn|gửi\\s+tin\\s+nhắn|gửi\\s+tin)(?:\\s+(?:trên|qua|bằng|ở)?\\s*messenger)?\\s+(?:cho|với|tới|đến)\\s+([^:,]+?)\\s+(?:là|rằng|nội\\s+dung(?:\\s+là)?|bảo|nói(?:\\s+là)?)\\s+(.+)$",
             RegexOption.IGNORE_CASE
         ).find(norm)
-        if (msgOneShotM != null && (low.contains("messenger") || low.contains("nhắn tin") || low.contains("nhắn cho") || low.contains("nhắn với"))) {
+        if (msgOneShotM != null && !low.contains("zalo") && (low.contains("messenger") || low.contains("nhắn tin") || low.contains("nhắn cho") || low.contains("nhắn với"))) {
             val recipient = msgOneShotM.groupValues[1].replace(Regex("\\s+(?:trên|qua|ở)\\s+messenger$", RegexOption.IGNORE_CASE), "").trim(' ', '.', ',', '!', '?')
             val textBody = msgOneShotM.groupValues[2].trim()
             if (recipient.isNotEmpty() && textBody.isNotEmpty()) {
                 val res = MipuAutoOpenService.openMessengerAndSend(recipient, textBody)
-                if (res.ok) activeMessengerTarget = recipient
+                if (res.ok) { activeMessengerTarget = recipient; activeChatApp = "messenger" }
                 val rep = if (res.ok) {
                     "Em đã gửi cho $recipient tin nhắn \"$textBody\" rồi nè! Chủ nhân muốn nhắn tiếp gì nữa cứ đọc thẳng ra nhé."
                 } else {
@@ -327,7 +487,7 @@ class MipuBrain(
             val recipient = msgOpenChatM.groupValues[1].trim(' ', '.', ',', '!', '?')
             if (recipient.isNotEmpty()) {
                 val res = MipuAutoOpenService.openMessengerAndSelectContact(recipient)
-                if (res.ok) activeMessengerTarget = recipient
+                if (res.ok) { activeMessengerTarget = recipient; activeChatApp = "messenger" }
                 val rep = if (res.ok) {
                     "Em đã vào Messenger mở khung chat với $recipient rồi nè! Chủ nhân muốn nhắn gì cứ nói, em gõ gửi y hệt lời chủ nhân luôn nha!"
                 } else {
@@ -340,12 +500,17 @@ class MipuBrain(
         val currentMsgTarget = activeMessengerTarget
         val fgPkgNow = MipuAutoOpenService.getCurrentForegroundPackage().lowercase()
         val inMessengerFg = fgPkgNow.contains("facebook.orca") || fgPkgNow.contains("facebook.mlite")
-        if (currentMsgTarget != null && inMessengerFg &&
-            !Regex("^(?:tạm\\s+biệt|bye|thời\\s+tiết|mấy\\s+giờ|nhiệt\\s+độ|tôi\\s+đang\\s+ở\\s+đâu|thả\\s+tim|lưu\\s+bài|mở\\s+)").containsMatchIn(low)
+        val inZaloFg = fgPkgNow.contains("zing.zalo")
+        if (currentMsgTarget != null && ((activeChatApp == "zalo" && inZaloFg) || (activeChatApp != "zalo" && inMessengerFg)) &&
+            !Regex("^(?:tạm\\s+biệt|bye|thời\\s+tiết|mấy\\s+giờ|nhiệt\\s+độ|tôi\\s+đang\\s+ở\\s+đâu|thả\\s+tim|lưu\\s+bài|bình\\s+luận|mở\\s+)").containsMatchIn(low)
         ) {
             val dictated = norm.replace(Regex("^(?:nhắn\\s+tiếp(?:\\s+là)?|nhắn\\s+là|gửi\\s+là|nhắn|gửi)\\s+", RegexOption.IGNORE_CASE), "").trim()
             if (dictated.isNotEmpty()) {
-                val res = MipuAutoOpenService.typeAndSendInCurrentMessenger(dictated)
+                val res = if (activeChatApp == "zalo") {
+                    MipuAutoOpenService.typeAndSendInCurrentZalo(dictated)
+                } else {
+                    MipuAutoOpenService.typeAndSendInCurrentMessenger(dictated)
+                }
                 val rep = if (res.ok) {
                     pickNatural(
                         "Đã gửi cho $currentMsgTarget rồi nè! Chủ nhân muốn nhắn tiếp gì nữa không?",
@@ -356,8 +521,21 @@ class MipuBrain(
                 }
                 recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Nhắn tiếp -> $currentMsgTarget]: $dictated"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
             }
-        } else if (currentMsgTarget != null && !inMessengerFg) {
+        } else if (currentMsgTarget != null && !inMessengerFg && !inZaloFg) {
             activeMessengerTarget = null
+            activeChatApp = null
+        }
+
+        // 2.735 Auto Comment on Facebook, Instagram, TikTok ("Bình luận bài này là Đẹp quá bạn ơi")
+        val cmtM = Regex(
+            "(?:bình\\s+luận|comment)(?:\\s+(?:bài(?:\\s+này|\\s+viết)?|video(?:\\s+này)?))?(?:\\s+(?:trên|ở)\\s+(facebook|fb|instagram|insta|ig|tik\\s*tok|tích\\s+tốc))?(?:\\s+(?:bài(?:\\s+này|\\s+viết)?|video(?:\\s+này)?))?\\s+(?:là|rằng|nội\\s+dung(?:\\s+là)?)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(norm)
+        if (cmtM != null) {
+            val targetApp = cmtM.groupValues[1].ifBlank { null }
+            val cmtText = cmtM.groupValues[2].trim()
+            val res = MipuAutoOpenService.commentCurrentOrApp(targetApp, cmtText)
+            recordTurn(raw, res.message); MipuStateBus.log("💬 Mipu [Bình luận]: ${res.message}"); voicePlayer.speakBlocking(res.message); return Pair(res.message, false)
         }
 
         // 2.74 Auto Heart / Like on Facebook, Instagram, TikTok
@@ -388,6 +566,132 @@ class MipuBrain(
         if (Regex("^(?:lướt\\s+tiếp|lướt\\s+xuống|kéo\\s+xuống|video\\s+tiếp\\s+theo|qua\\s+video\\s+khác|bài\\s+tiếp\\s+theo)$").containsMatchIn(low)) {
             val res = MipuAutoOpenService.scrollFeedNext()
             recordTurn(raw, res.message); MipuStateBus.log("📱 Mipu [Lướt]: ${res.message}"); voicePlayer.speakBlocking(res.message); return Pair(res.message, false)
+        }
+
+        // 2.77 LONG-TERM PERSONAL MEMORY, QUICK NOTES & TIMED REMINDERS
+        val memAddM = Regex("(?:ghi\\s+nhớ(?:\\s+giúp\\s+tôi|\\s+cho\\s+tôi)?|nhớ\\s+giúp\\s+tôi|lưu\\s+vào\\s+(?:trí\\s+nhớ|bộ\\s+nhớ))(?:\\s+là)?\\s+(.+)$", RegexOption.IGNORE_CASE).find(norm)
+        if (memAddM != null) {
+            val rep = memoryStore.addMemory(memAddM.groupValues[1])
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        val memForgetM = Regex("(?:quên\\s+(?:chuyện|thông\\s+tin|điều)|xóa\\s+(?:trí\\s+nhớ|bộ\\s+nhớ)\\s+về)\\s+(.+?)(?:\\s+đi|\\s+nhé|\\s+nha)?$", RegexOption.IGNORE_CASE).find(norm)
+        if (memForgetM != null) {
+            val rep = memoryStore.forgetMemory(memForgetM.groupValues[1])
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(?:bạn|em|mipu)\\s+(?:đang\\s+)?nhớ\\s+(?:những\\s+)?gì\\s+về\\s+tôi|xem\\s+trí\\s+nhớ").containsMatchIn(low)) {
+            val mems = memoryStore.getMemories()
+            val rep = if (mems.isEmpty()) {
+                "Em chưa lưu điều cá nhân nào của chủ nhân hết nè! Chủ nhân thử nói Ghi nhớ giúp tôi là tôi thích gì đi để em nhớ nhé?"
+            } else {
+                "Em đang nhớ kỹ những điều này về chủ nhân nè: ${mems.take(5).joinToString("; ")}. Chủ nhân muốn em nhớ thêm gì nữa không?"
+            }
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(?:đọc|xem|tìm|mở|kiểm\\s+tra)\\s+(?:lại\\s+)?ghi\\s+chú").containsMatchIn(low)) {
+            val qM = Regex("ghi\\s+chú(?:\\s+về|\\s+của)?\\s*(.*)$", RegexOption.IGNORE_CASE).find(norm)
+            val q = (qM?.groupValues?.get(1) ?: "").replace(Regex("^(?:tôi|mình|nhanh)$", RegexOption.IGNORE_CASE), "").trim()
+            val rep = memoryStore.searchNotes(q)
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        val noteAddM = Regex("^(?:ghi\\s+chú(?:\\s+nhanh)?|lưu\\s+ghi\\s+chú|tạo\\s+ghi\\s+chú|thêm\\s+ghi\\s+chú)(?:\\s+là|\\s*:)?\\s+(.+)$", RegexOption.IGNORE_CASE).find(norm)
+        if (noteAddM != null) {
+            val rep = memoryStore.addNote(noteAddM.groupValues[1])
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(?:có\\s+lịch\\s+nhắc\\s+việc\\s+nào|xem\\s+nhắc\\s+việc|lịch\\s+nhắc\\s+hôm\\s+nay)").containsMatchIn(low)) {
+            val sum = memoryStore.getTodayRemindersSummary()
+            val rep = if (sum.isEmpty()) "Hôm nay chưa có lịch nhắc việc nào được đặt nè, chủ nhân muốn em nhắc việc gì không?"
+            else "Lịch nhắc việc của chủ nhân gồm: $sum. Chủ nhân có muốn thêm nhắc việc nào nữa không?"
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("^(?:nhắc\\s+(?:tôi|anh|em)|đặt\\s+nhắc\\s+việc|hẹn\\s+nhắc)").containsMatchIn(low)) {
+            val parsed = alarmManager.parseVietnameseAlarmCommand(norm)
+            if (parsed != null) {
+                val (triggerMs, parsedLabel) = parsed
+                val cleanTask = parsedLabel.ifEmpty {
+                    norm.replace(Regex("^(?:nhắc\\s+(?:tôi|anh|em)|đặt\\s+nhắc\\s+việc|hẹn\\s+nhắc)\\s+", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("\\b(?:lúc|vào|sau)\\s+\\d+.*?(?:giờ|phút|giây|rưỡi)(?:\\s+(?:sáng|trưa|chiều|tối|đêm|hôm\\s+nay|ngày\\s+mai))?", RegexOption.IGNORE_CASE), "")
+                        .trim(' ', '.', ',', '-', ':')
+                }
+                val hhmm = memoryStore.scheduleReminder(triggerMs, cleanTask)
+                val rep = "Dạ em đã đặt lịch nhắc việc lúc $hhmm: \"$cleanTask\" rồi nè! Đến đúng giờ em sẽ tự lên tiếng nhắc chủ nhân nhé."
+                recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            }
+        }
+
+        // 2.78 GEMINI VISION — SEE SCREEN & REAR CAMERA!
+        if (Regex("(nhìn\\s+màn\\s+hình|xem\\s+màn\\s+hình|giải\\s+bài\\s+(?:trên\\s+)?màn\\s+hình|dịch\\s+màn\\s+hình|trên\\s+màn\\s+hình\\s+có\\s+gì|tóm\\s+tắt\\s+màn\\s+hình)").containsMatchIn(low)) {
+            voicePlayer.speakBlocking("Chủ nhân chờ em chút, em đang nhìn màn hình và phân tích ạ!")
+            val ans = visionEngine.analyzeCurrentScreen(raw, getSavedDirectGeminiKey())
+            recordTurn(raw, ans); MipuStateBus.log("👁️ Mipu [Vision Màn hình]: $ans"); voicePlayer.speakBlocking(ans); return Pair(ans, false)
+        }
+        if (Regex("(chụp\\s+ảnh\\s+(?:xem|giải|dịch|đọc)|xem\\s+giúp\\s+tôi\\s+(?:cái\\s+này|đây)\\s+là\\s+gì|mở\\s+camera\\s+xem|chụp\\s+xem\\s+đây\\s+là\\s+gì)").containsMatchIn(low)) {
+            voicePlayer.speakBlocking("Chủ nhân giữ chắc điện thoại hướng về phía cần xem nhé, em đang chụp ảnh và phân tích ạ!")
+            val ans = visionEngine.captureCameraAndAnalyze(raw, getSavedDirectGeminiKey())
+            recordTurn(raw, ans); MipuStateBus.log("📷 Mipu [Vision Camera]: $ans"); voicePlayer.speakBlocking(ans); return Pair(ans, false)
+        }
+
+        // 2.785 MORNING DAILY BRIEFING ("Tóm tắt buổi sáng", "Điểm tin hôm nay", "Lịch hôm nay có gì")
+        if (Regex("(tóm\\s+tắt\\s+buổi\\s+sáng|điểm\\s+tin\\s+(?:hôm\\s+nay|buổi\\s+sáng)|chào\\s+buổi\\s+sáng\\s+điểm\\s+tin|lịch\\s+hôm\\s+nay\\s+có\\s+gì)").containsMatchIn(low)) {
+            voicePlayer.speakBlocking("Chủ nhân chờ em chút, em đang tổng hợp thời tiết, lịch việc và tin mới hôm nay ạ!")
+            val briefing = crossDeviceBridge.buildMorningBriefing()
+            recordTurn(raw, briefing); MipuStateBus.log("☀️ Mipu [Điểm tin]: $briefing"); voicePlayer.speakBlocking(briefing); return Pair(briefing, false)
+        }
+
+        // 2.79 JARVIS ROUTINES / SHORTCUTS ("Chế độ đi ngủ", "Chế độ lái xe", "Chế độ học bài / làm việc")
+        if (Regex("chế\\s+độ\\s+(?:đi\\s+)?ngủ").containsMatchIn(low)) {
+            val rep = deviceControl.runSleepRoutine(alarmManager)
+            recordTurn(raw, rep); MipuStateBus.log("🌙 $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("chế\\s+độ\\s+lái\\s+xe").containsMatchIn(low)) {
+            val rep = deviceControl.runDrivingRoutine()
+            recordTurn(raw, rep); MipuStateBus.log("🚗 $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("chế\\s+độ\\s+(?:học\\s+bài|làm\\s+việc|tập\\s+trung|pomodoro)").containsMatchIn(low)) {
+            val rep = deviceControl.runFocusPomodoroRoutine(memoryStore)
+            recordTurn(raw, rep); MipuStateBus.log("📚 $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, true)
+        }
+
+        // 2.792 HARDWARE & CONNECTIVITY CONTROLS (Battery, Brightness, DND, Wi-Fi, Bluetooth, 4G)
+        if (Regex("(pin\\s+còn\\s+bao\\s+nhiêu|bao\\s+nhiêu\\s+phần\\s+trăm\\s+pin|kiểm\\s+tra\\s+pin|mấy\\s+phần\\s+trăm\\s+pin)").containsMatchIn(low)) {
+            val rep = deviceControl.getBatterySpokenReply()
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(độ\\s+sáng|màn\\s+hình\\s+(?:sáng|tối)\\s+(?:hơn|lên|xuống))").containsMatchIn(low)) {
+            val numM = Regex("(\\d{1,3})\\s*%?").find(low)
+            val rep = when {
+                Regex("(tối\\s+đa|hết\\s+cỡ|100)").containsMatchIn(low) -> deviceControl.setBrightnessPercent(100)
+                numM != null -> deviceControl.setBrightnessPercent(numM.groupValues[1].toIntOrNull() ?: 50)
+                Regex("(tăng|sáng\\s+hơn|sáng\\s+lên)").containsMatchIn(low) -> deviceControl.adjustBrightnessDelta(25)
+                Regex("(giảm|hạ|tối\\s+hơn|tối\\s+xuống)").containsMatchIn(low) -> deviceControl.adjustBrightnessDelta(-25)
+                else -> deviceControl.setBrightnessPercent(50)
+            }
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("không\\s+làm\\s+phiền|chế\\s+độ\\s+dnd").containsMatchIn(low)) {
+            val enable = !Regex("(tắt|hủy|ngưng)").containsMatchIn(low)
+            val rep = deviceControl.setDoNotDisturb(enable)
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+        if (Regex("(bật|tắt|mở|cài\\s+đặt)\\s+(?:mạng\\s+)?(wi-?fi|bluetooth|4g|5g|dữ\\s+liệu\\s+di\\s+động)").containsMatchIn(low)) {
+            val kind = when {
+                Regex("wi-?fi").containsMatchIn(low) -> "wifi"
+                Regex("bluetooth").containsMatchIn(low) -> "bluetooth"
+                else -> "4g"
+            }
+            val rep = deviceControl.openConnectivityPanel(kind)
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+
+        // 2.795 CROSS-DEVICE PHONE -> PC REMOTE CONTROL ("Tắt máy tính giúp tôi", "Mở bài ... trên máy tính")
+        if (Regex("(?:(?:tắt|khởi\\s+động\\s+lại|hủy\\s+tắt|cho\\s+.*ngủ|sleep|bật|tăng\\s+âm\\s+lượng|giảm\\s+âm\\s+lượng|tắt\\s+video|mở|phát).*(?:máy\\s+tính|laptop|\\bpc\\b)|(?:máy\\s+tính|laptop|\\bpc\\b).*(?:tắt|ngủ|sleep|mở|phát))").containsMatchIn(low) &&
+            !low.contains("máy tính bỏ túi") && !low.contains("calculator")
+        ) {
+            val pcCmd = norm.replace(Regex("\\s*(?:trên|ở|của)?\\s*(?:máy\\s+tính|laptop|\\bpc\\b)(?:\\s+giúp\\s+tôi|\\s+cho\\s+tôi)?", RegexOption.IGNORE_CASE), " máy tính")
+                .replace(Regex("\\s+"), " ").trim()
+            val (_, rep) = crossDeviceBridge.sendCommandToPc(pcCmd)
+            recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
         }
 
         // 2.8 Pin/Set Exact Current Location by Voice ("Tôi đang ở Biên Hòa", "Lưu vị trí tôi ở Quận 7", "Định vị GPS lại")
@@ -790,6 +1094,8 @@ class MipuBrain(
             append("Trả lời THẲNG VÀO TRỌNG TÂM: câu đầu tiên thật ngắn gọn (dưới 15 từ) đưa ngay đáp án chính xác, sau đó mới nối tiếp 1 câu trò chuyện dễ thương và 1 câu hỏi lại; không dùng ký hiệu markdown hay gạch đầu dòng. ")
             append("LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa kể! ")
             append("THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, hãy luôn trả lời: \"$CREATOR_REPLY\"")
+            val memBlock = memoryStore.getMemoryPromptBlock()
+            if (memBlock.isNotEmpty()) append("\n\n$memBlock")
             if (webCtx.isNotEmpty()) append("\n\n$webCtx")
         }
 
@@ -935,6 +1241,7 @@ class MipuBrain(
             put("message", prompt)
             put("device", deviceLabel)
             put("locationContext", locationWeather.getLocationContextSummary())
+            put("memoryContext", memoryStore.getMemoryPromptBlock())
             put("stream", true)
             val histArr = JSONArray()
             synchronized(this@MipuBrain) {
@@ -1011,5 +1318,69 @@ class MipuBrain(
         speaker.finish()
         recordTurn(prompt, answer)
         return Pair(answer, false)
+    }
+
+    /** 2-Way Live Vietnamese <-> English Interpreter Mode! */
+    private fun handleInterpreterTurn(input: String): Pair<String, Boolean> {
+        val apiKey = getSavedDirectGeminiKey()
+        val isVietnamese = Regex("[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", RegexOption.IGNORE_CASE).containsMatchIn(input)
+        val targetLang = if (isVietnamese) "en" else "vi"
+        val prompt = if (isVietnamese) {
+            "Translate the following Vietnamese sentence into natural, polite spoken English. Output ONLY the English translation, nothing else:\n$input"
+        } else {
+            "Dịch câu tiếng Anh sau sang tiếng Việt tự nhiên dễ nghe. CHỈ xuất câu dịch tiếng Việt, không giải thích thêm:\n$input"
+        }
+        val translated = quickGeminiSingleShot(prompt, apiKey)
+            ?: return Pair("Em chưa dịch được câu này lúc này, chủ nhân thử lại nhé!", false)
+        MipuStateBus.log("🌐 Phiên dịch [$targetLang]: $translated")
+        voicePlayer.speakInLanguageBlocking(translated, targetLang)
+        return Pair(translated, false)
+    }
+
+    /** Interactive English Speaking Practice Mode! */
+    private fun handleEnglishTutorTurn(input: String): Pair<String, Boolean> {
+        val apiKey = getSavedDirectGeminiKey()
+        val prompt = "You are Mipu, a friendly, cute English speaking partner. Reply in 1 to 2 simple, natural spoken English sentences (no markdown), encourage the user warmly, and ask 1 short follow-up question in English. User said: \"$input\""
+        val replyEn = quickGeminiSingleShot(prompt, apiKey)
+            ?: "That sounds great! Could you tell me a little more about that?"
+        MipuStateBus.log("🇬🇧 Mipu Tutor: $replyEn")
+        recordTurn(input, replyEn)
+        voicePlayer.speakInLanguageBlocking(replyEn, "en")
+        return Pair(replyEn, false)
+    }
+
+    private fun quickGeminiSingleShot(prompt: String, apiKey: String): String? {
+        if (apiKey.length < 20) return null
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.35)
+                put("maxOutputTokens", 140)
+            })
+        }.toString()
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}")
+            val c = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 5000
+                readTimeout = 10000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            conn = c
+            c.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (c.responseCode != 200) return null
+            val body = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val parts = JSONObject(body).optJSONArray("candidates")
+                ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return null
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
+            sb.toString().trim().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
     }
 }

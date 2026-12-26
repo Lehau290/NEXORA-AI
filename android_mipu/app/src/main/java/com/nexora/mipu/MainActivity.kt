@@ -566,6 +566,9 @@ class MainActivity : AppCompatActivity() {
         }
         if (!contactCaller.hasContactsPermission()) missingRuntime.add(Manifest.permission.READ_CONTACTS)
         if (!contactCaller.hasCallPermission()) missingRuntime.add(Manifest.permission.CALL_PHONE)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            missingRuntime.add(Manifest.permission.CAMERA)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -604,20 +607,43 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Step 4: Accessibility Service (Mipu Auto-Open -> 100% hands-free opening on Android 13-15/HyperOS + Screenshot/Home/Lock!)
+        // Step 4: Accessibility Service (Mipu Auto-Open -> Messenger/Zalo/FB/IG/TikTok + Screen Vision + Home/Lock!)
         if (!MipuAutoOpenService.isRunning()) {
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 Toast.makeText(
                     this,
-                    "Bước cuối: Chọn 'Ứng dụng đã tải xuống' -> bật 'Mipu AI — Mở Ứng Dụng Tự Động' để mở mọi app 100% tự động!",
+                    "Bước 4: Chọn 'Ứng dụng đã tải xuống' -> bật 'Mipu AI — Mở Ứng Dụng Tự Động' để tự nhắn tin, thả tim, bình luận & nhìn màn hình!",
                     Toast.LENGTH_LONG
                 ).show()
             } catch (_: Exception) {}
             return
         }
 
-        Toast.makeText(this, "✅ Tuyệt vời! Mipu đã có ĐỦ 100% quyền mở ứng dụng, gọi điện, định vị GPS & chạy ngầm tự động!", Toast.LENGTH_LONG).show()
+        // Step 5: Notification Listener (Auto-read & voice-reply Zalo, Messenger & SMS!)
+        if (!MipuNotificationListenerService.isConnected()) {
+            try {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                Toast.makeText(
+                    this,
+                    "Bước 5: Bật 'Mipu AI — Tự Đọc & Trả Lời Tin Nhắn' để tự đọc Zalo/Messenger/SMS đến và nhắn lại bằng giọng nói!",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (_: Exception) {}
+            return
+        }
+
+        // Step 6: Write Settings (Screen Brightness control!)
+        val canWrite = try { Settings.System.canWrite(this) } catch (_: Exception) { true }
+        if (!canWrite) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                Toast.makeText(this, "Bước cuối: Bật 'Cho phép sửa đổi cài đặt hệ thống' để Mipu tự chỉnh độ sáng màn hình!", Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {}
+            return
+        }
+
+        Toast.makeText(this, "✅ Tuyệt vời! Mipu Jarvis v3.0 đã có ĐỦ 100% quyền tự động!", Toast.LENGTH_LONG).show()
     }
 
     private fun makeSmallBtn(label: String, onClick: () -> Unit): Button {
