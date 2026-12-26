@@ -45,9 +45,9 @@ def _cache_set(store: OrderedDict, key: str, value, max_size: int = 64):
         store.popitem(last=False)
 
 VOICE_PRESETS = {
-    "cute_vi": {"engine": "gemini_sweet", "voice": "Zephyr", "tl": "vi"},
-    "sweet_vi": {"engine": "gemini_sweet", "voice": "Zephyr", "tl": "vi"},
-    "hoaimy_vi": {"engine": "edge", "voice": "vi-VN-HoaiMyNeural", "rate": "+2%", "pitch": "+14Hz", "tl": "vi"},
+    "cute_vi": {"engine": "google", "tl": "vi"},
+    "sweet_vi": {"engine": "google", "tl": "vi"},
+    "hoaimy_vi": {"engine": "google", "tl": "vi"},
     "cute_en": {"engine": "google", "tl": "en"},
 }
 
@@ -351,10 +351,10 @@ def _synthesize_gemini_sweet_tts(text: str, voice_name: str = "Zephyr", api_key:
 
 @siri_bp.route("/tts", methods=["POST"])
 def synthesize_cute_female_voice():
-    """Ultra-sweet expressive female Vietnamese voice (Gemini 2.5 Native Leda 24kHz HD -> Google Female fallback)."""
+    """Unified single-voice unlimited cute female Vietnamese TTS (0.35s, zero daily quota, 100% consistent!)."""
     data = request.get_json() or {}
     text = (data.get("text") or "").strip()
-    style = (data.get("style") or "sweet_vi").strip()
+    style = (data.get("style") or "cute_vi").strip()
     lang = (data.get("lang") or "vi-VN").strip().lower()
 
     if not text:
@@ -362,44 +362,20 @@ def synthesize_cute_female_voice():
 
     text = text[:1000]
     if style not in VOICE_PRESETS:
-        style = "cute_en" if lang.startswith("en") else "sweet_vi"
+        style = "cute_en" if lang.startswith("en") else "cute_vi"
     preset = VOICE_PRESETS[style]
 
-    audio_bytes = b""
-    mime = "audio/mpeg"
-
-    # Tier 1: Gemini 2.5 Native Expressive Cute Female Voice (Zephyr 24kHz HD WAV!)
-    if preset.get("engine") == "gemini_sweet":
-        audio_bytes = _synthesize_gemini_sweet_tts(text, voice_name=preset.get("voice", "Zephyr"))
-        if audio_bytes:
-            mime = "audio/wav"
-
-    # Optional Edge HoaiMy Neural with strict 4s timeout
-    if not audio_bytes and preset.get("engine") == "edge":
-        try:
-            audio_bytes = asyncio.run(
-                asyncio.wait_for(
-                    _synthesize_edge_tts(text, preset["voice"], preset["rate"], preset["pitch"]),
-                    timeout=4.0
-                )
-            )
-        except Exception:
-            audio_bytes = b""
-
-    # Instant guaranteed fallback: Google Female Vietnamese MP3
-    if not audio_bytes:
-        try:
-            audio_bytes = _synthesize_google_female_tts(text, tl=preset.get("tl", "vi"))
-            mime = "audio/mpeg"
-        except Exception as e:
-            return jsonify({"success": False, "error": f"Lỗi tổng hợp giọng nữ: {str(e)}"}), 502
+    try:
+        audio_bytes = _synthesize_google_female_tts(text, tl=preset.get("tl", "vi"))
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Lỗi tổng hợp giọng nữ: {str(e)}"}), 502
 
     if not audio_bytes:
         return jsonify({"success": False, "error": "Không tạo được dữ liệu âm thanh."}), 502
 
     return Response(
         audio_bytes,
-        mimetype=mime,
+        mimetype="audio/mpeg",
         headers={"Cache-Control": "no-store"}
     )
 

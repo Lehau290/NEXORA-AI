@@ -594,16 +594,10 @@
         this.setState("speaking");
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
-        const isSweetWav = (blob.type || "").includes("wav");
-        if (isSweetWav) {
-          audio.preservesPitch = true;
-          audio.playbackRate = 1.0;
-        } else {
-          audio.preservesPitch = false;
-          audio.mozPreservesPitch = false;
-          audio.webkitPreservesPitch = false;
-          audio.playbackRate = 1.08;
-        }
+        audio.preservesPitch = false;
+        audio.mozPreservesPitch = false;
+        audio.webkitPreservesPitch = false;
+        audio.playbackRate = 1.075;
         this.currentAudio = audio;
         await new Promise((resolve) => {
           audio.onended = resolve;

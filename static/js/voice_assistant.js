@@ -160,19 +160,10 @@ const VoiceAssistant = {
         const audio = new Audio(url);
         audio.volume = typeof SiriSkills !== "undefined" ? SiriSkills.volume : 1.0;
         const curStyle = this.voiceStyle || "cute_vi";
-        const isSweetWav = (this.cachedGreetingBlob.type || "").includes("wav");
-        if (isSweetWav) {
-          audio.preservesPitch = true;
-          audio.playbackRate = 1.0;
-        } else if (curStyle === "cute_vi" || curStyle === "sweet_vi" || curStyle === "cute_en") {
-          audio.preservesPitch = false;
-          audio.mozPreservesPitch = false;
-          audio.webkitPreservesPitch = false;
-          audio.playbackRate = 1.08;
-        } else {
-          audio.preservesPitch = true;
-          audio.playbackRate = 1.0;
-        }
+        audio.preservesPitch = false;
+        audio.mozPreservesPitch = false;
+        audio.webkitPreservesPitch = false;
+        audio.playbackRate = 1.075;
         this.currentAudio = audio;
         await new Promise((resolve) => {
           audio.onended = resolve;
@@ -1020,20 +1011,10 @@ const VoiceAssistant = {
             this.currentAudioUrl = url;
             const audio = new Audio(url);
             audio.volume = typeof SiriSkills !== "undefined" ? SiriSkills.volume : 1.0;
-            const curStyle = this.lang.toLowerCase().startsWith("en") ? "cute_en" : (this.voiceStyle || "cute_vi");
-            const isSweetWav = (blob.type || "").includes("wav");
-            if (isSweetWav) {
-              audio.preservesPitch = true;
-              audio.playbackRate = 1.0;
-            } else if (curStyle === "cute_vi" || curStyle === "sweet_vi" || curStyle === "cute_en") {
-              audio.preservesPitch = false;
-              audio.mozPreservesPitch = false;
-              audio.webkitPreservesPitch = false;
-              audio.playbackRate = 1.08;
-            } else {
-              audio.preservesPitch = true;
-              audio.playbackRate = 1.0;
-            }
+            audio.preservesPitch = false;
+            audio.mozPreservesPitch = false;
+            audio.webkitPreservesPitch = false;
+            audio.playbackRate = 1.075;
             this.currentAudio = audio;
             await new Promise((resolve) => {
               audio.onended = resolve;
@@ -1255,21 +1236,11 @@ const VoiceAssistant = {
           const audio = new Audio(url);
           audio.volume = typeof SiriSkills !== "undefined" ? SiriSkills.volume : 1.0;
 
-          // Pure 1.0x for Gemini Sweet HD WAV; soft sweet lift for Google MP3 fallback
-          const curStyle = this.lang.toLowerCase().startsWith("en") ? "cute_en" : (this.voiceStyle || "cute_vi");
-          const isSweetWav = (blob.type || "").includes("wav");
-          if (isSweetWav) {
-            audio.preservesPitch = true;
-            audio.playbackRate = 1.0;
-          } else if (curStyle === "cute_vi" || curStyle === "sweet_vi" || curStyle === "cute_en") {
-            audio.preservesPitch = false;
-            audio.mozPreservesPitch = false;
-            audio.webkitPreservesPitch = false;
-            audio.playbackRate = 1.08;
-          } else {
-            audio.preservesPitch = true;
-            audio.playbackRate = 1.0;
-          }
+          // Unified single cute female voice (+7.5% bright cute, identical to PC & Android!)
+          audio.preservesPitch = false;
+          audio.mozPreservesPitch = false;
+          audio.webkitPreservesPitch = false;
+          audio.playbackRate = 1.075;
           this.currentAudio = audio;
 
           await new Promise((resolve) => {
