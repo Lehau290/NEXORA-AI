@@ -608,12 +608,13 @@ class MipuBrain(
         if (Regex("^(?:nhắc\\s+(?:tôi|anh|em)|đặt\\s+nhắc\\s+việc|hẹn\\s+nhắc)").containsMatchIn(low)) {
             val parsed = alarmManager.parseVietnameseAlarmCommand(norm)
             if (parsed != null) {
-                val (triggerMs, parsedLabel) = parsed
-                val cleanTask = parsedLabel.ifEmpty {
-                    norm.replace(Regex("^(?:nhắc\\s+(?:tôi|anh|em)|đặt\\s+nhắc\\s+việc|hẹn\\s+nhắc)\\s+", RegexOption.IGNORE_CASE), "")
-                        .replace(Regex("\\b(?:lúc|vào|sau)\\s+\\d+.*?(?:giờ|phút|giây|rưỡi)(?:\\s+(?:sáng|trưa|chiều|tối|đêm|hôm\\s+nay|ngày\\s+mai))?", RegexOption.IGNORE_CASE), "")
-                        .trim(' ', '.', ',', '-', ':')
-                }
+                val (triggerMs, _) = parsed
+                val cleanTask = norm
+                    .replace(Regex("^(?:nhắc\\s+(?:tôi|anh|em)|đặt\\s+nhắc\\s+việc|hẹn\\s+nhắc)\\s+", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("\\b(?:lúc|vào|sau|trong)?\\s*\\d{1,3}\\s*(?:giờ|tiếng|h|:)\\s*(?:rưỡi|kém\\s*\\d{1,2}|\\d{1,2}\\s*(?:phút)?)?(?:\\s+(?:sáng|trưa|chiều|tối|đêm|hôm\\s+nay|ngày\\s+mai|nay|nữa))?", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("\\b(?:sau|trong)?\\s*\\d{1,3}\\s*(?:phút|giây)(?:\\s+(?:nữa|sau))?", RegexOption.IGNORE_CASE), "")
+                    .trim(' ', '.', ',', '-', ':')
+                    .ifEmpty { "đến giờ công việc chủ nhân hẹn" }
                 val hhmm = memoryStore.scheduleReminder(triggerMs, cleanTask)
                 val rep = "Dạ em đã đặt lịch nhắc việc lúc $hhmm: \"$cleanTask\" rồi nè! Đến đúng giờ em sẽ tự lên tiếng nhắc chủ nhân nhé."
                 recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
@@ -1331,7 +1332,11 @@ class MipuBrain(
             "Dịch câu tiếng Anh sau sang tiếng Việt tự nhiên dễ nghe. CHỈ xuất câu dịch tiếng Việt, không giải thích thêm:\n$input"
         }
         val translated = quickGeminiSingleShot(prompt, apiKey)
-            ?: return Pair("Em chưa dịch được câu này lúc này, chủ nhân thử lại nhé!", false)
+        if (translated.isNullOrBlank()) {
+            val err = "Em chưa dịch được câu này lúc này, chủ nhân kiểm tra mạng rồi thử lại giúp em nhé!"
+            voicePlayer.speakBlocking(err)
+            return Pair(err, false)
+        }
         MipuStateBus.log("🌐 Phiên dịch [$targetLang]: $translated")
         voicePlayer.speakInLanguageBlocking(translated, targetLang)
         return Pair(translated, false)
@@ -1350,33 +1355,62 @@ class MipuBrain(
     }
 
     private fun quickGeminiSingleShot(prompt: String, apiKey: String): String? {
-        if (apiKey.length < 20) return null
-        val payload = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-            put("generationConfig", JSONObject().apply {
-                put("temperature", 0.35)
-                put("maxOutputTokens", 140)
-            })
-        }.toString()
+        if (apiKey.length >= 20) {
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.35)
+                    put("maxOutputTokens", 140)
+                })
+            }.toString()
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}")
+                val c = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 5000
+                    readTimeout = 10000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                conn = c
+                c.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (c.responseCode == 200) {
+                    val body = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }
+                    val parts = JSONObject(body).optJSONArray("candidates")
+                        ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                    if (parts != null) {
+                        val sb = StringBuilder()
+                        for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
+                        val res = sb.toString().trim()
+                        if (res.isNotEmpty()) return res
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }
+        // Fallback via Render Cloud if user hasn't pasted a 0-Server key yet!
         var conn: HttpURLConnection? = null
         return try {
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}")
-            val c = (url.openConnection() as HttpURLConnection).apply {
+            val body = JSONObject().apply {
+                put("message", prompt)
+                put("device", deviceLabel)
+                put("stream", false)
+            }.toString()
+            val c = (URL("$CLOUD_BASE_URL/api/siri/mipu-chat").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 5000
-                readTimeout = 10000
+                connectTimeout = 8000
+                readTimeout = 16000
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
             conn = c
-            c.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             if (c.responseCode != 200) return null
-            val body = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }
-            val parts = JSONObject(body).optJSONArray("candidates")
-                ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return null
-            val sb = StringBuilder()
-            for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
-            sb.toString().trim().takeIf { it.isNotEmpty() }
+            val resp = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }
+            JSONObject(resp).optString("reply", "").trim().takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null
         } finally {

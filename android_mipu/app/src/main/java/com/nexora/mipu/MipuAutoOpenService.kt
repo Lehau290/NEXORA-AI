@@ -135,36 +135,7 @@ class MipuAutoOpenService : AccessibilityService() {
         /** Silently capture current screen as compressed JPEG Base64 for Gemini Vision (Android 11+!). */
         fun captureScreenJpegBase64(): String? {
             val svc = instance ?: return null
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-            val latch = CountDownLatch(1)
-            var b64: String? = null
-            try {
-                svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.mainExecutor, object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        try {
-                            val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
-                            if (hw != null) {
-                                val sw = hw.copy(Bitmap.Config.ARGB_8888, false)
-                                hw.recycle()
-                                if (sw != null) {
-                                    b64 = compressBitmapToBase64(sw, 1024, 74)
-                                    sw.recycle()
-                                }
-                            }
-                        } catch (_: Exception) {
-                        } finally {
-                            try { screenshot.hardwareBuffer.close() } catch (_: Exception) {}
-                            latch.countDown()
-                        }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        latch.countDown()
-                    }
-                })
-                latch.await(4500, TimeUnit.MILLISECONDS)
-            } catch (_: Exception) {}
-            return b64
+            return svc.doCaptureScreenJpegBase64()
         }
 
         private fun compressBitmapToBase64(bmp: Bitmap, maxSide: Int, quality: Int): String {
@@ -1119,5 +1090,43 @@ class MipuAutoOpenService : AccessibilityService() {
             }
         }
         return SocialResult(false, "Em chưa nhận diện được ứng dụng để bình luận ạ.")
+    }
+
+    /** Member helper with explicit AccessibilityService.TakeScreenshotCallback qualification for Kotlin 1.9! */
+    private fun doCaptureScreenJpegBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val latch = CountDownLatch(1)
+        var b64: String? = null
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        try {
+                            val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            if (hw != null) {
+                                val sw = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                hw.recycle()
+                                if (sw != null) {
+                                    b64 = compressBitmapToBase64(sw, 1024, 74)
+                                    sw.recycle()
+                                }
+                            }
+                        } catch (_: Exception) {
+                        } finally {
+                            try { screenshot.hardwareBuffer.close() } catch (_: Exception) {}
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                }
+            )
+            latch.await(4500, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {}
+        return b64
     }
 }
