@@ -5,6 +5,7 @@ Chỉ cần nói "Hey Mipu" hoặc "Mipu" -> trả lời ngay bằng giọng n�
 "Dạ, chủ nhân có yêu cầu gì ạ?" và thực thi yêu cầu (Google Live + Gemini + Điều khiển Windows).
 """
 
+import base64
 import ctypes
 import hashlib
 import io
@@ -14,6 +15,7 @@ import queue
 import random
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -42,7 +44,14 @@ import speech_recognition as sr
 from config import Config
 from ai_service import get_ai_provider, _HTTP_SESSION
 from web_search_service import WebSearchService
-from routes.siri_routes import _synthesize_google_female_tts, _SIRI_SESSION, WMO_WEATHER_VI, CITY_ALIASES, fetch_youtube_videos
+from routes.siri_routes import (
+    _synthesize_gemini_sweet_tts,
+    _synthesize_google_female_tts,
+    _SIRI_SESSION,
+    WMO_WEATHER_VI,
+    CITY_ALIASES,
+    fetch_youtube_videos,
+)
 from system_power import (
     sleep_pc, shutdown_pc, restart_pc, cancel_shutdown,
     wake_screen, send_wol_magic_packet, schedule_wake_timer, get_local_network_info
@@ -72,6 +81,7 @@ CREATOR_QUERY_RE = re.compile(
     re.I,
 )
 GREETING_MP3 = CACHE_DIR / "greeting_da_chu_nhan.mp3"
+GREETING_SWEET_WAV = CACHE_DIR / "greeting_sweet_leda_v3.wav"
 
 SAMPLE_RATE = 16000
 BLOCK_DURATION = 0.1  # 100ms chunks
@@ -145,18 +155,46 @@ def _mci(cmd: str) -> str:
     return buf.value
 
 
-def play_mp3_file(mp3_path: Path, cute_speed: int = 1015):
-    """Play MP3 natively on Windows via winmm MCI with pure, warm, smooth natural female cadence."""
+def play_mp3_file(mp3_path: Path, cute_speed: int = 1045):
+    """Play MP3 natively on Windows via winmm MCI with gentle warm female cadence."""
     alias = f"nexora_{int(time.time() * 1000) % 100000}"
     path_str = str(mp3_path.resolve())
     try:
         _mci(f'open "{path_str}" type mpegvideo alias {alias}')
-        # Ultra-gentle +1.5% natural female cadence (silky smooth, zero distorted speedup!)
         if cute_speed and cute_speed != 1000:
             _mci(f"set {alias} speed {cute_speed}")
         _mci(f"play {alias} wait")
     finally:
         _mci(f"close {alias}")
+
+
+def play_wav_file(wav_path: Path):
+    """Play 24kHz HD Gemini Sweet Leda WAV directly via sounddevice with silky fade-in/out (zero click!)."""
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        if not raw:
+            return
+        samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        fade_n = min(int(sr * 0.012), len(samples) // 4)
+        if fade_n > 1:
+            ramp = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
+            samples[:fade_n] *= ramp
+            samples[-fade_n:] *= ramp[::-1]
+        sd.play(samples, samplerate=sr, blocking=True)
+    except Exception as e:
+        log(f"WAV playback warning: {e}")
+
+
+def play_audio_file(audio_path: Path):
+    """Route HD Sweet WAV through sounddevice and fallback MP3 through MCI."""
+    if not audio_path or not audio_path.exists():
+        return
+    if audio_path.suffix.lower() == ".wav":
+        play_wav_file(audio_path)
+    else:
+        play_mp3_file(audio_path, cute_speed=1045)
 
 
 def clean_text_for_speech(text: str) -> str:
@@ -179,6 +217,11 @@ def clean_text_for_speech(text: str) -> str:
 def _cached_mp3_path(text: str) -> Path:
     digest = hashlib.md5(text.encode("utf-8")).hexdigest()[:16]
     return CACHE_DIR / f"tts_{digest}.mp3"
+
+
+def _cached_sweet_wav_path(text: str) -> Path:
+    digest = hashlib.md5(text.encode("utf-8")).hexdigest()[:16]
+    return CACHE_DIR / f"sweet_v3_{digest}.wav"
 
 
 _TTS_EXECUTOR = ThreadPoolExecutor(max_workers=2)
@@ -212,10 +255,28 @@ def _split_spoken_sentences(text: str, max_len: int = 195):
 
 
 def _fetch_tts_to_file(sentence: str) -> tuple[Path | None, bool]:
-    """Synthesize or retrieve cached MP3 path. Returns (path, is_temp)."""
+    """Synthesize or retrieve sweet HD voice (Tier 1: Gemini 2.5 Native Sweet Leda WAV -> Tier 2: Google Female MP3)."""
     clean = clean_text_for_speech(sentence)
     if not clean:
         return None, False
+
+    # Tier 1: Ultra-sweet Gemini 2.5 Native Female Voice (Leda 24kHz HD WAV, cached for 0ms replays!)
+    if len(clean) <= 180:
+        cached_wav = _cached_sweet_wav_path(clean)
+        if cached_wav.exists() and cached_wav.stat().st_size > 2000:
+            return cached_wav, False
+        wav_bytes = _synthesize_gemini_sweet_tts(clean, voice_name="Leda")
+        if wav_bytes and len(wav_bytes) > 2000:
+            cached_wav.write_bytes(wav_bytes)
+            return cached_wav, False
+    else:
+        wav_bytes = _synthesize_gemini_sweet_tts(clean[:360], voice_name="Leda")
+        if wav_bytes and len(wav_bytes) > 2000:
+            tmp_wav = CACHE_DIR / f"stream_sweet_{int(time.time() * 1000)}_{threading.get_ident()}.wav"
+            tmp_wav.write_bytes(wav_bytes)
+            return tmp_wav, True
+
+    # Tier 2: Guaranteed fast Google Female MP3 fallback
     if len(clean) <= 140:
         cached_path = _cached_mp3_path(clean)
         if cached_path.exists() and cached_path.stat().st_size > 1000:
@@ -256,14 +317,14 @@ class StreamingVoiceSpeaker:
                 self._q.task_done()
                 break
             try:
-                mp3_path, is_temp = item.result(timeout=10.0)
-                if mp3_path and mp3_path.exists():
+                audio_path, is_temp = item.result(timeout=12.0)
+                if audio_path and audio_path.exists():
                     try:
-                        play_mp3_file(mp3_path, cute_speed=1015)
+                        play_audio_file(audio_path)
                     finally:
                         if is_temp:
                             try:
-                                mp3_path.unlink(missing_ok=True)
+                                audio_path.unlink(missing_ok=True)
                             except Exception:
                                 pass
             except Exception as e:
@@ -277,26 +338,30 @@ class StreamingVoiceSpeaker:
 
 
 def speak_female(text: str, use_cached_greeting: bool = False):
-    """Speak text aloud with pipelined sentence pre-fetching for silky natural human flow."""
+    """Speak text aloud in ultra-sweet HD female voice (Gemini Leda 24kHz -> Google Female fallback)."""
     clean = clean_text_for_speech(text)
     if not clean:
         return
 
-    if use_cached_greeting and GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
-        play_mp3_file(GREETING_MP3, cute_speed=1015)
-        return
+    if use_cached_greeting:
+        if GREETING_SWEET_WAV.exists() and GREETING_SWEET_WAV.stat().st_size > 2000:
+            play_wav_file(GREETING_SWEET_WAV)
+            return
+        if GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
+            play_mp3_file(GREETING_MP3, cute_speed=1045)
+            return
 
     try:
-        sentences = _split_spoken_sentences(clean[:650], max_len=195)
+        sentences = _split_spoken_sentences(clean[:650], max_len=240)
         if len(sentences) == 1:
-            mp3_path, is_temp = _fetch_tts_to_file(sentences[0])
-            if mp3_path and mp3_path.exists():
+            audio_path, is_temp = _fetch_tts_to_file(sentences[0])
+            if audio_path and audio_path.exists():
                 try:
-                    play_mp3_file(mp3_path, cute_speed=1015)
+                    play_audio_file(audio_path)
                 finally:
                     if is_temp:
                         try:
-                            mp3_path.unlink(missing_ok=True)
+                            audio_path.unlink(missing_ok=True)
                         except Exception:
                             pass
             return
@@ -311,14 +376,25 @@ def speak_female(text: str, use_cached_greeting: bool = False):
 
 
 def preload_greeting():
+    if not (GREETING_SWEET_WAV.exists() and GREETING_SWEET_WAV.stat().st_size > 2000):
+        def _dl_sweet_greeting():
+            try:
+                wav = _synthesize_gemini_sweet_tts(GREETING_TEXT, voice_name="Leda")
+                if wav and len(wav) > 2000:
+                    GREETING_SWEET_WAV.write_bytes(wav)
+                    log(f"Đã tải sẵn giọng chào ngọt ngào HD Leda ({len(wav)} bytes).")
+            except Exception as e:
+                log(f"Chưa preload được giọng chào ngọt ngào: {e}")
+        threading.Thread(target=_dl_sweet_greeting, daemon=True).start()
+
     if not (GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000):
         try:
             data = _synthesize_google_female_tts(GREETING_TEXT, tl="vi")
             if data:
                 GREETING_MP3.write_bytes(data)
-                log(f"Đã tải sẵn giọng chào nữ ({len(data)} bytes).")
+                log(f"Đã tải sẵn giọng chào dự phòng ({len(data)} bytes).")
         except Exception as e:
-            log(f"Chưa preload được câu chào: {e}")
+            log(f"Chưa preload được câu chào dự phòng: {e}")
 
     # Pre-warm TLS connections + common control confirmations + Windows app index in background
     windows_apps.warmup_index_async()
@@ -1355,15 +1431,15 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         pass
 
     sys_prompt = (
-        "Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt gần gũi, duyên dáng, nói chuyện tự nhiên y như người thật đang tâm sự trực tiếp cùng chủ nhân. "
+        "Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu ngọt ngào, dịu dàng, ân cần, nói chuyện tự nhiên êm ái y như người thật đang tâm sự trực tiếp cùng chủ nhân. "
         f"Thời gian hiện tại là {_now_str}. {_loc_ctx}"
-        "PHONG CÁCH TRÒ CHUYỆN MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: "
+        "PHONG CÁCH NGỌT NGÀO, MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: "
         "Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch câu chuyện liền trước. "
-        "Dùng văn nói tiếng Việt đời thường trôi chảy, ấm áp và giàu cảm xúc (như 'nè', 'nha', 'nhé', 'á', 'ừm', 'ồ', 'ghê'). "
+        "Dùng giọng điệu thật ngọt ngào, nhẹ nhàng, ấm áp và giàu yêu thương (như 'dạ vâng nè', 'nha chủ nhân', 'thương quá', 'nè', 'nhé', 'á', 'ừm'). "
         "TUYỆT ĐỐI KHÔNG nói kiểu máy móc, sáo rỗng hay lặp đi lặp lại khuôn mẫu như lúc nào cũng mở đầu bằng 'Dạ thưa chủ nhân' "
         "hay câu nào cũng kết thúc bằng 'Chủ nhân cần em giúp gì thêm không ạ?'. "
         "Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, KHÔNG dùng tiêu đề, danh sách gạch đầu dòng hay ký hiệu markdown. "
-        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật tự nhiên, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói "
+        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật ngọt ngào, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói "
         "(hoặc chủ động gợi chuyện vui nếu chủ nhân bảo 'hỏi tôi đi' / 'nói chuyện đi') để hai bên trò chuyện qua lại thật tự nhiên! "
         "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
         "hãy luôn trả lời: \"Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006.\" "

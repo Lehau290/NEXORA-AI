@@ -1,7 +1,10 @@
 import asyncio
+import base64
+import io
 import json
 import re
 import time
+import wave
 from collections import OrderedDict
 from datetime import datetime, timedelta
 import requests
@@ -41,9 +44,9 @@ def _cache_set(store: OrderedDict, key: str, value, max_size: int = 64):
         store.popitem(last=False)
 
 VOICE_PRESETS = {
-    "cute_vi": {"engine": "google", "tl": "vi"},
-    "sweet_vi": {"engine": "google", "tl": "vi"},
-    "hoaimy_vi": {"engine": "edge", "voice": "vi-VN-HoaiMyNeural", "rate": "+6%", "pitch": "+12Hz", "tl": "vi"},
+    "cute_vi": {"engine": "gemini_sweet", "voice": "Leda", "tl": "vi"},
+    "sweet_vi": {"engine": "gemini_sweet", "voice": "Leda", "tl": "vi"},
+    "hoaimy_vi": {"engine": "edge", "voice": "vi-VN-HoaiMyNeural", "rate": "-3%", "pitch": "+8Hz", "tl": "vi"},
     "cute_en": {"engine": "google", "tl": "en"},
 }
 
@@ -261,12 +264,72 @@ def _synthesize_google_female_tts(text: str, tl: str = "vi") -> bytes:
     return data
 
 
+def _pcm24k_to_wav(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _synthesize_gemini_sweet_tts(text: str, voice_name: str = "Leda", api_key: str = "") -> bytes:
+    """Studio-grade ultra-sweet, soft, affectionate Vietnamese female voice (Gemini 2.5 Native 24kHz HD WAV)."""
+    clean = (text or "").strip()
+    if not clean:
+        return b""
+    key = (api_key or Config.GEMINI_API_KEY or "").strip()
+    if not key:
+        return b""
+
+    cache_key = f"gemini_sweet_v3:{voice_name}:{clean}"
+    cached = _cache_get(_TTS_CACHE, cache_key, ttl=3600.0)
+    if cached:
+        return cached
+
+    prompt = f"Say in a very sweet, soft, gentle, affectionate young Vietnamese female voice: {clean[:380]}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {"voiceName": voice_name}
+                }
+            },
+        },
+    }
+    try:
+        r = _SIRI_SESSION.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={key}",
+            json=payload,
+            timeout=(3.5, 7.5),
+        )
+        if r.status_code == 200:
+            j = r.json()
+            parts = (((j.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+            for p in parts:
+                inline = p.get("inlineData") or {}
+                b64 = inline.get("data")
+                if b64:
+                    pcm = base64.b64decode(b64)
+                    if len(pcm) >= 1600:
+                        wav_bytes = _pcm24k_to_wav(pcm, sample_rate=24000)
+                        if len(clean) <= 260:
+                            _cache_set(_TTS_CACHE, cache_key, wav_bytes, max_size=64)
+                        return wav_bytes
+    except Exception:
+        pass
+    return b""
+
+
 @siri_bp.route("/tts", methods=["POST"])
 def synthesize_cute_female_voice():
-    """Fast, guaranteed female Vietnamese/English voice synthesis (0.4s Google Female + optional Edge HoaiMy)."""
+    """Ultra-sweet expressive female Vietnamese voice (Gemini 2.5 Native Leda 24kHz HD -> Google Female fallback)."""
     data = request.get_json() or {}
     text = (data.get("text") or "").strip()
-    style = (data.get("style") or "cute_vi").strip()
+    style = (data.get("style") or "sweet_vi").strip()
     lang = (data.get("lang") or "vi-VN").strip().lower()
 
     if not text:
@@ -274,13 +337,20 @@ def synthesize_cute_female_voice():
 
     text = text[:1000]
     if style not in VOICE_PRESETS:
-        style = "cute_en" if lang.startswith("en") else "cute_vi"
+        style = "cute_en" if lang.startswith("en") else "sweet_vi"
     preset = VOICE_PRESETS[style]
 
     audio_bytes = b""
+    mime = "audio/mpeg"
 
-    # Optional Edge HoaiMy Neural with strict 4s timeout, falling back instantly to Google Female
-    if preset.get("engine") == "edge":
+    # Tier 1: Gemini 2.5 Native Expressive Sweet Female Voice (Leda 24kHz HD WAV!)
+    if preset.get("engine") == "gemini_sweet":
+        audio_bytes = _synthesize_gemini_sweet_tts(text, voice_name=preset.get("voice", "Leda"))
+        if audio_bytes:
+            mime = "audio/wav"
+
+    # Optional Edge HoaiMy Neural with strict 4s timeout
+    if not audio_bytes and preset.get("engine") == "edge":
         try:
             audio_bytes = asyncio.run(
                 asyncio.wait_for(
@@ -291,9 +361,11 @@ def synthesize_cute_female_voice():
         except Exception:
             audio_bytes = b""
 
+    # Instant guaranteed fallback: Google Female Vietnamese MP3
     if not audio_bytes:
         try:
             audio_bytes = _synthesize_google_female_tts(text, tl=preset.get("tl", "vi"))
+            mime = "audio/mpeg"
         except Exception as e:
             return jsonify({"success": False, "error": f"Lỗi tổng hợp giọng nữ: {str(e)}"}), 502
 
@@ -302,7 +374,7 @@ def synthesize_cute_female_voice():
 
     return Response(
         audio_bytes,
-        mimetype="audio/mpeg",
+        mimetype=mime,
         headers={"Cache-Control": "no-store"}
     )
 
@@ -668,14 +740,14 @@ def mipu_mobile_chat():
 
     loc_bit = f"{location_context} " if location_context else ""
     sys_prompt = (
-        f"Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt gần gũi, duyên dáng, nói chuyện tự nhiên y như người thật đang tâm sự cùng chủ nhân trên {device_name}. "
+        f"Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu ngọt ngào, dịu dàng, ân cần, nói chuyện tự nhiên êm ái y như người thật đang tâm sự cùng chủ nhân trên {device_name}. "
         f"Thời gian hiện tại ở Việt Nam là {now_str}. {loc_bit}"
-        "PHONG CÁCH TRÒ CHUYỆN MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: "
+        "PHONG CÁCH NGỌT NGÀO, MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: "
         "Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch hội thoại liền trước. "
-        "Dùng văn nói tiếng Việt đời thường trôi chảy, ấm áp và giàu cảm xúc (như 'nè', 'nha', 'nhé', 'á', 'ừm', 'ồ', 'ghê'). "
+        "Dùng giọng điệu thật ngọt ngào, nhẹ nhàng, ấm áp và giàu yêu thương (như 'dạ vâng nè', 'nha chủ nhân', 'thương quá', 'nè', 'nhé', 'á'). "
         "TUYỆT ĐỐI KHÔNG nói kiểu máy móc hay lặp lại khuôn mẫu như lúc nào cũng mở đầu 'Dạ thưa chủ nhân' hay câu nào cũng kết thúc 'Chủ nhân cần em giúp gì thêm không ạ?'. "
         "Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, KHÔNG dùng markdown hay gạch đầu dòng. "
-        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật tự nhiên, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói để hai bên trò chuyện qua lại thật vui! "
+        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật ngọt ngào, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói để hai bên trò chuyện qua lại thật vui! "
         f"THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, hãy luôn trả lời: \"{_MIPU_CREATOR_REPLY}\""
     )
     if web_ctx:

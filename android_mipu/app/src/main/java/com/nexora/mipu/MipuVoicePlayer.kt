@@ -12,12 +12,17 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Callable
@@ -27,35 +32,45 @@ import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
+import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Bulletproof 3-Tier Phone Speaker & Cute Female Voice Engine (Realme C53 & Redmi Pad 2 9.7):
- * - Explicit Speakerphone / Media routing (USAGE_MEDIA + MODE_NORMAL -> loud & clear speaker!)
- * - Tier 1: Direct Google Female Vietnamese MP3 (0.3s, cached)
- * - Tier 2: NEXORA Cloud /api/siri/tts MP3 fallback (mobile network resilient)
- * - Tier 3: Native Android TextToSpeech female Vietnamese fallback (works 100% offline!)
- * - Raw PCM playback for instant Mic-to-Speaker hardware self-test!
+ * Ultra-Sweet 4-Tier Vietnamese Female Voice Engine (Realme C53 & Xiaomi Redmi Pad 2 9.7):
+ * - Tier 1 (Primary 0-Server): Direct Gemini 2.5 Native Expressive Sweet Female Voice ("Leda" 24kHz HD WAV!)
+ *   using the user's saved Direct Gemini Key -> genuine soft, warm, affectionate human Vietnamese voice!
+ * - Tier 2: Warm NEXORA Cloud /api/siri/tts (sweet_vi)
+ * - Tier 3 (Instant 0-Server Fallback): Google Female Vietnamese MP3 tuned with sweet gentle pitch (1.07x) & soft cadence (0.96x)
+ * - Tier 4 (100% Offline Fallback): Native Android Female Vietnamese TextToSpeech (pitch 1.12x, rate 0.95x)
  */
 class MipuVoicePlayer(private val context: Context) {
 
     companion object {
         const val GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
         private const val CLOUD_TTS_URL = "https://nexora-ai-sprb.onrender.com/api/siri/tts"
+        private const val GEMINI_TTS_SAMPLE_RATE = 24000
     }
 
     private val ttsPool = Executors.newFixedThreadPool(2)
-    private val cacheDir = File(context.cacheDir, "mipu_tts").apply { mkdirs() }
+    private val cacheDir = File(context.cacheDir, "mipu_tts_sweet_v3").apply { mkdirs() }
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     @Volatile private var activePlayer: MediaPlayer? = null
+    @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var cancelled = false
 
-    // Tier 3: Native Android TTS engine initialized once in background (guaranteed offline fallback!)
+    // Tier 4: Native Android TTS engine initialized once in background (guaranteed offline fallback!)
     @Volatile private var androidTts: TextToSpeech? = null
     @Volatile private var androidTtsReady = false
 
     init {
         initNativeAndroidTts()
+    }
+
+    private fun getSavedDirectGeminiKey(): String {
+        return try {
+            context.getSharedPreferences(MipuBackgroundService.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(MipuBrain.PREF_DIRECT_GEMINI_KEY, "")?.trim() ?: ""
+        } catch (_: Exception) { "" }
     }
 
     private fun initNativeAndroidTts() {
@@ -65,8 +80,9 @@ class MipuVoicePlayer(private val context: Context) {
                     val tts = androidTts ?: return@TextToSpeech
                     val vi = Locale("vi", "VN")
                     tts.language = vi
-                    tts.setPitch(1.04f)
-                    tts.setSpeechRate(1.00f)
+                    // Sweet gentle youthful female cadence
+                    tts.setPitch(1.12f)
+                    tts.setSpeechRate(0.95f)
                     try {
                         val voices = tts.voices
                         val femaleVi = voices?.firstOrNull { v ->
@@ -135,22 +151,74 @@ class MipuVoicePlayer(private val context: Context) {
             .trim()
     }
 
-    private fun downloadGoogleTts(clean: String, targetFile: File): Boolean {
+    private fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int = GEMINI_TTS_SAMPLE_RATE): ByteArray {
+        val totalDataLen = pcm.size + 36
+        val byteRate = sampleRate * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalDataLen)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16) // PCM chunk size
+            putShort(1) // PCM format
+            putShort(1) // Mono
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(2) // Block align
+            putShort(16) // Bits per sample
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(pcm.size)
+        }.array()
+        val out = ByteArrayOutputStream(44 + pcm.size)
+        out.write(header)
+        out.write(pcm)
+        return out.toByteArray()
+    }
+
+    /** Tier 1: Direct Phone -> Gemini 2.5 Native Expressive Sweet Female Voice (Leda 24kHz HD WAV, 0-Server!). */
+    private fun downloadGeminiSweetWav(clean: String, apiKey: String, targetWav: File): Boolean {
         var conn: HttpURLConnection? = null
         return try {
-            val q = URLEncoder.encode(clean.take(200), "UTF-8")
-            val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=$q")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4500
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+            val prompt = "Say in a very sweet, soft, gentle, affectionate young Vietnamese female voice: ${clean.take(360)}"
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                ))
+                put("generationConfig", JSONObject().apply {
+                    put("responseModalities", JSONArray().put("AUDIO"))
+                    put("speechConfig", JSONObject().put(
+                        "voiceConfig",
+                        JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Leda"))
+                    ))
+                })
+            }.toString()
+
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${URLEncoder.encode(apiKey, "UTF-8")}")
+            val c = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 3500
+                readTimeout = 7500
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
-            if (conn.responseCode != 200) return false
-            conn.inputStream.use { inp ->
-                FileOutputStream(targetFile).use { out -> inp.copyTo(out) }
+            conn = c
+            c.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (c.responseCode != 200) return false
+            val body = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val parts = JSONObject(body).optJSONArray("candidates")
+                ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return false
+            for (i in 0 until parts.length()) {
+                val b64 = parts.getJSONObject(i).optJSONObject("inlineData")?.optString("data", "") ?: ""
+                if (b64.length > 200) {
+                    val pcm = Base64.decode(b64, Base64.DEFAULT)
+                    if (pcm.size >= 1600) {
+                        val wav = wrapPcmAsWav(pcm, GEMINI_TTS_SAMPLE_RATE)
+                        FileOutputStream(targetWav).use { it.write(wav) }
+                        return targetWav.exists() && targetWav.length() > 1600
+                    }
+                }
             }
-            targetFile.exists() && targetFile.length() > 500
+            false
         } catch (_: Exception) {
             false
         } finally {
@@ -158,24 +226,51 @@ class MipuVoicePlayer(private val context: Context) {
         }
     }
 
-    private fun downloadCloudNexoraTts(clean: String, targetFile: File): Boolean {
+    private fun downloadCloudNexoraTts(clean: String, baseFile: File): File? {
         var conn: HttpURLConnection? = null
         return try {
             val body = JSONObject().apply {
-                put("text", clean.take(260))
-                put("style", "cute_vi")
+                put("text", clean.take(280))
+                put("style", "sweet_vi")
                 put("lang", "vi-VN")
             }.toString()
-            conn = (URL(CLOUD_TTS_URL).openConnection() as HttpURLConnection).apply {
+            val c = (URL(CLOUD_TTS_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 5000
-                readTimeout = 8000
+                connectTimeout = 3500
+                readTimeout = 6500
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode != 200) return false
-            conn.inputStream.use { inp ->
+            conn = c
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (c.responseCode != 200) return null
+            val isWav = (c.contentType ?: "").lowercase().contains("wav")
+            val outFile = File(baseFile.parentFile, baseFile.nameWithoutExtension + if (isWav) ".wav" else ".mp3")
+            c.inputStream.use { inp ->
+                FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+            }
+            if (outFile.exists() && outFile.length() > 500) outFile else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun downloadGoogleTts(clean: String, targetFile: File): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            val q = URLEncoder.encode(clean.take(200), "UTF-8")
+            val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=$q")
+            val c = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+            }
+            conn = c
+            if (c.responseCode != 200) return false
+            c.inputStream.use { inp ->
                 FileOutputStream(targetFile).use { out -> inp.copyTo(out) }
             }
             targetFile.exists() && targetFile.length() > 500
@@ -189,15 +284,30 @@ class MipuVoicePlayer(private val context: Context) {
     fun fetchTtsFile(sentence: String): File? {
         val clean = cleanForSpeech(sentence)
         if (clean.isEmpty()) return null
-        val targetFile = if (clean.length <= 150) {
-            File(cacheDir, "tts_${md5Short(clean)}.mp3")
-        } else {
-            File(cacheDir, "tmp_${System.currentTimeMillis()}_${Thread.currentThread().id}.mp3")
-        }
-        if (targetFile.exists() && targetFile.length() > 800) return targetFile
+        val isCacheable = clean.length <= 180
+        val baseKey = if (isCacheable) "sweet_${md5Short(clean)}" else "tmp_${System.currentTimeMillis()}_${Thread.currentThread().id}"
+        val wavFile = File(cacheDir, "$baseKey.wav")
+        val mp3File = File(cacheDir, "$baseKey.mp3")
 
-        if (downloadGoogleTts(clean, targetFile)) return targetFile
-        if (downloadCloudNexoraTts(clean, targetFile)) return targetFile
+        // Instant 0ms cache hit for sweet HD WAV!
+        if (isCacheable && wavFile.exists() && wavFile.length() > 2000) return wavFile
+
+        // Tier 1: Direct Gemini 2.5 Sweet Female Voice ("Leda" 24kHz HD!)
+        val directKey = getSavedDirectGeminiKey()
+        if (directKey.length >= 20) {
+            if (downloadGeminiSweetWav(clean, directKey, wavFile)) return wavFile
+        }
+
+        // Instant cache hit for fallback MP3 if already cached
+        if (isCacheable && mp3File.exists() && mp3File.length() > 800) return mp3File
+
+        // Tier 2: Cloud Sweet Voice (if no direct key saved on phone)
+        if (directKey.length < 20) {
+            downloadCloudNexoraTts(clean, wavFile)?.let { return it }
+        }
+
+        // Tier 3: Instant 0-Server Google Female MP3 (played with sweet gentle pitch + soft cadence)
+        if (downloadGoogleTts(clean, mp3File)) return mp3File
         return null
     }
 
@@ -234,7 +344,84 @@ class MipuVoicePlayer(private val context: Context) {
         } catch (_: Exception) {}
     }
 
-    private fun playMp3Once(file: File, applyCutePitch: Boolean): Boolean {
+    /** Play 24kHz HD Sweet WAV via AudioTrack MODE_STREAM with smooth 10ms fade-in/fade-out (zero click!). */
+    private fun playWav24kOnce(file: File): Boolean {
+        if (cancelled || !file.exists() || file.length() <= 44) return false
+        var track: AudioTrack? = null
+        return try {
+            val allBytes = file.readBytes()
+            if (allBytes.size <= 44) return false
+            val pcmLen = (allBytes.size - 44) and -2
+            if (pcmLen < 320) return false
+            val pcm = ByteArray(pcmLen)
+            System.arraycopy(allBytes, 44, pcm, 0, pcmLen)
+
+            // Apply gentle 10ms fade-in & fade-out on 16-bit LE samples so speaker starts/stops silky smooth
+            val totalSamples = pcmLen / 2
+            val fadeSamples = min(GEMINI_TTS_SAMPLE_RATE / 100, totalSamples / 4)
+            if (fadeSamples > 1) {
+                for (i in 0 until fadeSamples) {
+                    val g = i.toFloat() / fadeSamples.toFloat()
+                    val lo1 = pcm[i * 2].toInt() and 0xFF
+                    val hi1 = pcm[i * 2 + 1].toInt()
+                    val s1 = (((hi1 shl 8) or lo1).toShort().toFloat() * g).toInt().toShort()
+                    pcm[i * 2] = (s1.toInt() and 0xFF).toByte()
+                    pcm[i * 2 + 1] = ((s1.toInt() shr 8) and 0xFF).toByte()
+
+                    val tailIdx = totalSamples - 1 - i
+                    val lo2 = pcm[tailIdx * 2].toInt() and 0xFF
+                    val hi2 = pcm[tailIdx * 2 + 1].toInt()
+                    val s2 = (((hi2 shl 8) or lo2).toShort().toFloat() * g).toInt().toShort()
+                    pcm[tailIdx * 2] = (s2.toInt() and 0xFF).toByte()
+                    pcm[tailIdx * 2 + 1] = ((s2.toInt() shr 8) and 0xFF).toByte()
+                }
+            }
+
+            val minBuf = AudioTrack.getMinBufferSize(
+                GEMINI_TTS_SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(8192)
+
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(buildSpeakerAttributes())
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(GEMINI_TTS_SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            track = t
+            activeTrack = t
+            t.setVolume(1.0f)
+            t.play()
+
+            var offset = 0
+            val chunkSize = 4096
+            while (offset < pcm.size && !cancelled) {
+                val n = min(chunkSize, pcm.size - offset)
+                val written = t.write(pcm, offset, n)
+                if (written <= 0) break
+                offset += written
+            }
+            if (!cancelled) {
+                try { Thread.sleep(120L) } catch (_: InterruptedException) {}
+            }
+            !cancelled
+        } catch (_: Exception) {
+            false
+        } finally {
+            activeTrack = null
+            try { track?.stop() } catch (_: Exception) {}
+            try { track?.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun playMp3Once(file: File, applySweetPitch: Boolean): Boolean {
         if (cancelled || !file.exists()) return false
         val latch = CountDownLatch(1)
         var succeeded = false
@@ -255,10 +442,10 @@ class MipuVoicePlayer(private val context: Context) {
                 true
             }
             mp.start()
-            if (applyCutePitch) {
+            if (applySweetPitch) {
                 try {
-                    // Pure natural warm female voice (1.00x smooth flow, zero artificial distortion!)
-                    mp.playbackParams = PlaybackParams().setPitch(1.02f).setSpeed(1.00f)
+                    // Sweet gentle youthful tone (+7% pitch) + soft unhurried cadence (0.96x speed)
+                    mp.playbackParams = PlaybackParams().setPitch(1.07f).setSpeed(0.96f)
                 } catch (_: Exception) {}
             }
             latch.await(25, TimeUnit.SECONDS)
@@ -278,8 +465,11 @@ class MipuVoicePlayer(private val context: Context) {
         if (manageFocus) preparePhoneSpeaker(ensureMinVolume = true)
         val focusReq = if (manageFocus) requestFocus() else null
         val ok = try {
-            // Try warm pitch first; if chipset rejects PlaybackParams, immediately replay cleanly at normal speed!
-            playMp3Once(file, applyCutePitch = true) || (!cancelled && playMp3Once(file, applyCutePitch = false))
+            if (file.name.endsWith(".wav", ignoreCase = true)) {
+                playWav24kOnce(file)
+            } else {
+                playMp3Once(file, applySweetPitch = true) || (!cancelled && playMp3Once(file, applySweetPitch = false))
+            }
         } finally {
             if (manageFocus) abandonFocus(focusReq)
             if (file.name.startsWith("tmp_")) {
@@ -289,7 +479,7 @@ class MipuVoicePlayer(private val context: Context) {
         return ok
     }
 
-    /** Tier 3 Guaranteed Speaker Fallback: Native Android Vietnamese Female TTS. */
+    /** Tier 4 Guaranteed Offline Speaker Fallback: Native Android Vietnamese Female TTS. */
     private fun speakNativeAndroidTtsBlocking(text: String) {
         if (cancelled || !androidTtsReady) return
         val tts = androidTts ?: return
@@ -351,6 +541,11 @@ class MipuVoicePlayer(private val context: Context) {
     fun stopSpeaking() {
         cancelled = true
         try {
+            activeTrack?.stop()
+            activeTrack?.release()
+        } catch (_: Exception) {}
+        activeTrack = null
+        try {
             activePlayer?.stop()
             activePlayer?.release()
         } catch (_: Exception) {}
@@ -362,7 +557,7 @@ class MipuVoicePlayer(private val context: Context) {
         cancelled = false
         val clean = cleanForSpeech(text)
         if (clean.isEmpty()) return
-        val sentences = splitSentences(clean.take(650), 192)
+        val sentences = splitSentences(clean.take(650), 240)
         if (sentences.size == 1) {
             val f = fetchTtsFile(sentences[0])
             if (f != null && !cancelled && playMp3Blocking(f)) return
@@ -419,7 +614,7 @@ class MipuVoicePlayer(private val context: Context) {
                             focusReq = requestFocus()
                         }
                         try {
-                            val f = item.second.get(9, TimeUnit.SECONDS)
+                            val f = item.second.get(12, TimeUnit.SECONDS)
                             val played = f != null && !cancelled && playMp3Blocking(f, manageFocus = false)
                             if (!played && !cancelled) {
                                 speakNativeAndroidTtsBlocking(item.first)
@@ -489,6 +684,7 @@ class MipuVoicePlayer(private val context: Context) {
     fun shutdown() {
         stopSpeaking()
         try { androidTts?.shutdown() } catch (_: Exception) {}
-        ttsPool.shutdownNow()
+        androidTts = null
+        try { ttsPool.shutdownNow() } catch (_: Exception) {}
     }
 }
