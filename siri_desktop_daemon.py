@@ -74,6 +74,11 @@ def get_nexora_web_url(path: str = "") -> str:
         return f"{CLOUD_NEXORA_URL}{path}"
 GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
 WAITING_SEARCH_TEXT = "Chủ nhân chờ em chút, em đang tra thông tin ạ!"
+SLEEP_MIPU_REPLY = "Dạ, em sẽ bắt đầu vào chế độ ngủ, khi nào chủ nhân cần em thì chủ nhân hãy nói Mipu hoặc là Hey Mipu hoặc là Mipu ơi."
+SLEEP_MIPU_RE = re.compile(
+    r"(?:^|[\s,.;!?])(?:ngừng\s+lại|ngưng\s+lại|ngừng\s+đi|ngưng\s+đi|ngừng\s+nói(?:\s+chuyện)?)(?:\s+(?:đi|nhé|nha|ạ))*\s*[.!?]*$",
+    re.I,
+)
 CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
 CREATOR_QUERY_RE = re.compile(
     r"(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot|ai\s+này)|"
@@ -516,6 +521,7 @@ def preload_greeting():
 
         common_phrases = [
             WAITING_SEARCH_TEXT,
+            SLEEP_MIPU_REPLY,
             CREATOR_REPLY,
             "Dạ em đã tự động tắt và đóng video YouTube cho chủ nhân rồi ạ!",
             "Dạ em đã dừng phát video cho chủ nhân rồi ạ!",
@@ -2182,9 +2188,17 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
     norm_cmd = POLITE_PREFIX_RE.sub("", cmd).strip() or cmd
     p = norm_cmd.lower()
 
-    # 0.85 BARGE-IN QUICK STOP, WINDOWS VOICE DICTATION, VOICE GAMES, SLEEP SOUNDS, RECORDER, EXPENSES & GPS MAPS!
+    # 0.85 BARGE-IN QUICK STOP, MIPU SLEEP ("ngừng lại"), WINDOWS VOICE DICTATION, VOICE GAMES, SLEEP SOUNDS, RECORDER, EXPENSES & GPS MAPS!
     global _INTERPRETER_MODE, _DICTATION_MODE
-    if re.match(r"^(?:thôi\s+được\s+rồi|được\s+rồi|dừng\s+lại|dừng\s+nói|ngưng\s+lại|ngưng\s+đi|im\s+lặng)$", p):
+    if SLEEP_MIPU_RE.search(p):
+        stop_speaking_now()
+        _DICTATION_MODE = False
+        _INTERPRETER_MODE = None
+        if _PC_VOICE_GAMES.is_playing():
+            _PC_VOICE_GAMES.mode = None
+        return SLEEP_MIPU_REPLY
+
+    if re.match(r"^(?:thôi\s+được\s+rồi|được\s+rồi|dừng\s+lại|dừng\s+nói|im\s+lặng)$", p):
         stop_speaking_now()
         if _PC_SLEEP_PLAYER.is_playing():
             _PC_SLEEP_PLAYER.stop_silent()
@@ -3201,6 +3215,19 @@ def main():
                     time.sleep(0.22)
                     continue
 
+                # Check if user said "ngừng lại" -> put Mipu into Standby Sleep Mode with exact requested greeting!
+                if SLEEP_MIPU_RE.search(heard):
+                    log("[Chủ nhân nói ngừng lại -> Mipu vào chế độ ngủ chờ Mipu / Hey Mipu / Mipu ơi]")
+                    listener.close_stream()
+                    _DICTATION_MODE = False
+                    _INTERPRETER_MODE = None
+                    if _PC_VOICE_GAMES.is_playing():
+                        _PC_VOICE_GAMES.mode = None
+                    speak_female(SLEEP_MIPU_REPLY, allow_barge_in=False)
+                    in_conversation = False
+                    always_chat_mode = False
+                    continue
+
                 # Check if user wants to pause/end continuous conversation
                 if END_CHAT_PATTERNS.search(heard):
                     log("[Chủ nhân kết thúc cuộc trò chuyện -> về chế độ chờ]")
@@ -3226,8 +3253,8 @@ def main():
                 if not _DICTATION_MODE:
                     play_chime(659, 659, 45, 45)
                 reply = _run_and_speak(query)
-                if reply and ("phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower()):
-                    log("[Đã mở video/nhạc -> về chế độ chờ Hey Mipu để không bị lẫn tiếng loa]")
+                if reply and (reply == SLEEP_MIPU_REPLY or "phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower()):
+                    log("[Vào chế độ ngủ/chờ Hey Mipu]")
                     in_conversation = False
                     always_chat_mode = False
                     continue

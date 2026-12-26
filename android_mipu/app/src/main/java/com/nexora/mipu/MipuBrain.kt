@@ -118,6 +118,10 @@ class MipuBrain(
         "^\\s*(?:vivo|vi\\s*vo)\\s+((?:mở|bật|tắt|dừng|phát|xem|tìm|vào|chạy|cho|hãy|giúp|tăng|giảm|gọi|hôm\\s+nay|mấy\\s+giờ|thời\\s+tiết)\\b.*)$",
         RegexOption.IGNORE_CASE
     )
+    val sleepMipuRegex = Regex(
+        "(?:^|[\\s,.;!?])(?:ngừng\\s+lại|ngưng\\s+lại|ngừng\\s+đi|ngưng\\s+đi|ngừng\\s+nói(?:\\s+chuyện)?)(?:\\s+(?:đi|nhé|nha|ạ))*\\s*[.!?]*$",
+        RegexOption.IGNORE_CASE
+    )
     val endChatRegex = Regex(
         "(?:tạm\\s+biệt|bye|thôi\\s+nhé|thôi\\s+nha|kết\\s+thúc|dừng\\s+nói\\s+chuyện|nghỉ\\s+đi|im\\s+lặng\\s+đi)",
         RegexOption.IGNORE_CASE
@@ -253,8 +257,22 @@ class MipuBrain(
             return Pair(rep, false)
         }
 
-        // 0.15 BARGE-IN QUICK STOP PHRASE ("Thôi được rồi", "Dừng lại", "Ngưng nói")
-        if (Regex("^(?:thôi\\s+được\\s+rồi|được\\s+rồi|dừng\\s+lại|dừng\\s+nói|ngưng\\s+lại|ngưng\\s+đi|thôi\\s+im\\s+đi|im\\s+lặng)$").matches(low)) {
+        // 0.14 PUT MIPU INTO STANDBY SLEEP MODE ("Ngừng lại" -> exact custom sleep message!)
+        if (sleepMipuRegex.containsMatchIn(low)) {
+            voicePlayer.stopSpeaking()
+            interpreterMode = false
+            englishTutorMode = false
+            if (voiceGames.isPlaying()) voiceGames.stopGame()
+            MipuStateBus.activeModeText = ""
+            MipuStateBus.notifyChanged()
+            val rep = MipuVoicePlayer.SLEEP_MIPU_REPLY
+            MipuStateBus.log("😴 Mipu vào chế độ ngủ: $rep")
+            voicePlayer.speakBlocking(rep, allowBargeIn = false)
+            return Pair(rep, true)
+        }
+
+        // 0.15 BARGE-IN QUICK STOP PHRASE ("Thôi được rồi", "Dừng lại")
+        if (Regex("^(?:thôi\\s+được\\s+rồi|được\\s+rồi|dừng\\s+lại|dừng\\s+nói|thôi\\s+im\\s+đi|im\\s+lặng)$").matches(low)) {
             voicePlayer.stopSpeaking()
             if (sleepSoundPlayer.isPlaying()) sleepSoundPlayer.stopSilent()
             if (voiceGames.isPlaying()) {

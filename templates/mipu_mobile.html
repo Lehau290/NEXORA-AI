@@ -967,6 +967,9 @@
         const low = text.toLowerCase().trim();
 
         // Goodbye / pause continuous chat
+        if (/(?:^|[\s,.;!?])(?:ngừng\s+lại|ngưng\s+lại|ngừng\s+đi|ngưng\s+đi|ngừng\s+nói(?:\s+chuyện)?)(?:\s+(?:đi|nhé|nha|ạ))*\s*[.!?]*$/i.test(low)) {
+          return { handled: true, endChat: true, reply: "Dạ, em sẽ bắt đầu vào chế độ ngủ, khi nào chủ nhân cần em thì chủ nhân hãy nói Mipu hoặc là Hey Mipu hoặc là Mipu ơi." };
+        }
         if (/(?:tạm\s+biệt|thôi\s+nhé|thôi\s+nha|dừng\s+nói\s+chuyện|nghỉ\s+đi|im\s+lặng\s+đi)/i.test(low)) {
           return { handled: true, endChat: true, reply: "Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ." };
         }

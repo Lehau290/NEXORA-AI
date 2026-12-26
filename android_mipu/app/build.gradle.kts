@@ -11,8 +11,8 @@ android {
         applicationId = "com.nexora.mipu"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "4.0.0"
+        versionCode = 17
+        versionName = "4.0.1"
     }
 
     buildTypes {

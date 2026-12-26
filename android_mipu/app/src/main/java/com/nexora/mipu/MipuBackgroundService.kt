@@ -744,6 +744,16 @@ class MipuBackgroundService : Service() {
                         Thread.sleep(260)
                         continue
                     }
+                    if (brain.sleepMipuRegex.containsMatchIn(heard)) {
+                        MipuStateBus.log("😴 Chủ nhân nói ngừng lại -> Mipu vào chế độ ngủ chờ Mipu / Hey Mipu / Mipu ơi")
+                        brain.handleAndSpeak(heard)
+                        MipuStateBus.inConversation = false
+                        MipuStateBus.alwaysChatMode = false
+                        MipuStateBus.updateStatus("😴 Mipu đang ở chế độ ngủ — gọi \"Mipu\", \"Hey Mipu\" hoặc \"Mipu ơi\"...")
+                        updateNotif("😴 Mipu đang ngủ — gọi \"Mipu\", \"Hey Mipu\" hoặc \"Mipu ơi\"")
+                        Thread.sleep(220)
+                        continue
+                    }
                     if (brain.endChatRegex.containsMatchIn(heard)) {
                         MipuStateBus.log("[Kết thúc cuộc trò chuyện -> về chế độ chờ ngầm]")
                         voicePlayer.speakBlocking("Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ.")
