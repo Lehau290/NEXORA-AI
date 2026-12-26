@@ -138,6 +138,12 @@ class MipuAutoOpenService : AccessibilityService() {
             return svc.doCaptureScreenJpegBase64()
         }
 
+        /** Extract currently visible URL, YouTube video title, or article title for Apple-style Handoff -> PC! */
+        fun extractCurrentScreenShareableContent(): Pair<String, String> {
+            val svc = instance ?: return Pair("", "")
+            return svc.doExtractScreenShareableContent()
+        }
+
         private fun compressBitmapToBase64(bmp: Bitmap, maxSide: Int, quality: Int): String {
             val w = bmp.width
             val h = bmp.height
@@ -1128,5 +1134,57 @@ class MipuAutoOpenService : AccessibilityService() {
             latch.await(4500, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {}
         return b64
+    }
+
+    private fun doExtractScreenShareableContent(): Pair<String, String> {
+        val fg = getCurrentForegroundPackage().lowercase()
+        val nodes = allVisibleNodes()
+        val h = screenHeight()
+
+        // 1. Browser URL bar (Chrome, Edge, Cốc Cốc, Firefox, Brave, Samsung Internet)
+        for (n in nodes) {
+            val vid = n.viewIdResourceName?.lowercase() ?: ""
+            val txt = n.text?.toString()?.trim() ?: ""
+            if (txt.isEmpty()) continue
+            if (vid.contains("url_bar") || vid.contains("address") || vid.contains("omnibox") || vid.contains("location_bar")) {
+                val url = if (txt.startsWith("http://") || txt.startsWith("https://")) txt
+                else if (txt.contains(".") && !txt.contains(" ")) "https://$txt" else ""
+                if (url.isNotEmpty()) return Pair("url", url)
+            }
+        }
+        // Any explicit https:// URL visible near top of screen
+        for (n in nodes) {
+            val txt = n.text?.toString()?.trim() ?: ""
+            if (txt.startsWith("https://") || txt.startsWith("http://")) {
+                return Pair("url", txt.split(Regex("\\s+")).first())
+            }
+        }
+
+        // 2. YouTube app: grab the visible video title below the player!
+        if (fg.contains("youtube")) {
+            val ytTitle = nodes.mapNotNull { n ->
+                val b = nodeBounds(n)
+                val txt = n.text?.toString()?.trim() ?: ""
+                if (txt.length in 6..140 && b.top in (h * 0.22f).toInt()..(h * 0.62f).toInt() &&
+                    !txt.contains("lượt xem", true) && !txt.contains("views", true) &&
+                    !txt.contains("đăng ký", true) && !txt.contains("subscribe", true)
+                ) txt else null
+            }.maxByOrNull { it.length }
+            if (!ytTitle.isNullOrEmpty()) return Pair("youtube", ytTitle)
+        }
+
+        // 3. TikTok / Facebook / Other apps: grab largest meaningful text headline on screen!
+        val headline = nodes.mapNotNull { n ->
+            val txt = n.text?.toString()?.trim() ?: ""
+            if (txt.length in 8..130 && !txt.startsWith("http")) txt else null
+        }.maxByOrNull { it.length }
+        if (!headline.isNullOrEmpty()) {
+            return if (fg.contains("tiktok") || fg.contains("musically") || fg.contains("trill")) {
+                Pair("tiktok", headline)
+            } else {
+                Pair("search", headline)
+            }
+        }
+        return Pair("", "")
     }
 }

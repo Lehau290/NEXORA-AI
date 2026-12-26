@@ -12,11 +12,12 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
@@ -52,6 +53,21 @@ class MipuVoicePlayer(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     @Volatile private var activePlayer: MediaPlayer? = null
     @Volatile private var cancelled = false
+    @Volatile var wasInterruptedByBargeIn: Boolean = false
+    @Volatile private var bargeInFactory: ((() -> Unit) -> () -> Unit)? = null
+
+    fun attachBargeInFactory(factory: ((() -> Unit) -> () -> Unit)?) {
+        bargeInFactory = factory
+    }
+
+    private fun startBargeInIfEligible(allowBargeIn: Boolean): (() -> Unit)? {
+        if (!allowBargeIn || !MipuStateBus.bargeInEnabled || MipuStateBus.isAlarmActive) return null
+        val f = bargeInFactory ?: return null
+        return f {
+            wasInterruptedByBargeIn = true
+            stopSpeaking()
+        }
+    }
 
     // Offline-only fallback when device has literally zero internet connection
     @Volatile private var androidTts: TextToSpeech? = null
@@ -153,55 +169,44 @@ class MipuVoicePlayer(private val context: Context) {
     }
 
     private fun downloadGoogleTts(clean: String, targetFile: File, lang: String = "vi"): Boolean {
-        var conn: HttpURLConnection? = null
         return try {
             val q = URLEncoder.encode(clean.take(200), "UTF-8")
-            val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=$lang&q=$q")
-            val c = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4500
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
-            }
-            conn = c
-            if (c.responseCode != 200) return false
-            c.inputStream.use { inp ->
+            val url = "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=$lang&q=$q"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                .get()
+                .build()
+            MipuHttpClient.fast.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return false
+                val inp = resp.body?.byteStream() ?: return false
                 FileOutputStream(targetFile).use { out -> inp.copyTo(out) }
             }
             targetFile.exists() && targetFile.length() > 500
         } catch (_: Exception) {
             false
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
 
     private fun downloadCloudUnifiedTts(clean: String, targetFile: File): Boolean {
-        var conn: HttpURLConnection? = null
         return try {
             val body = JSONObject().apply {
                 put("text", clean.take(260))
                 put("style", "cute_vi")
                 put("lang", "vi-VN")
             }.toString()
-            val c = (URL(CLOUD_TTS_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 4500
-                readTimeout = 7000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-            conn = c
-            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            if (c.responseCode != 200) return false
-            c.inputStream.use { inp ->
+            val req = Request.Builder()
+                .url(CLOUD_TTS_URL)
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            MipuHttpClient.fast.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return false
+                val inp = resp.body?.byteStream() ?: return false
                 FileOutputStream(targetFile).use { out -> inp.copyTo(out) }
             }
             targetFile.exists() && targetFile.length() > 500
         } catch (_: Exception) {
             false
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
 
@@ -397,18 +402,24 @@ class MipuVoicePlayer(private val context: Context) {
         }
     }
 
-    fun speakBlocking(text: String) {
+    fun speakBlocking(text: String, allowBargeIn: Boolean = true) {
         cancelled = false
+        wasInterruptedByBargeIn = false
         val clean = cleanForSpeech(text)
         if (clean.isEmpty()) return
         val sentences = splitSentences(clean.take(650), 192)
         if (sentences.size == 1) {
             val f = fetchTtsFile(sentences[0])
-            if (f != null && !cancelled && playMp3Blocking(f)) return
-            if (!cancelled) speakNativeAndroidTtsBlocking(sentences[0])
+            val stopWatch = if (allowBargeIn && clean.length >= 65) startBargeInIfEligible(true) else null
+            try {
+                if (f != null && !cancelled && playMp3Blocking(f)) return
+                if (!cancelled) speakNativeAndroidTtsBlocking(sentences[0])
+            } finally {
+                stopWatch?.invoke()
+            }
             return
         }
-        val stream = createStreamSpeaker()
+        val stream = createStreamSpeaker(allowBargeIn = allowBargeIn)
         for (s in sentences) stream.enqueue(s)
         stream.finish()
     }
@@ -440,15 +451,17 @@ class MipuVoicePlayer(private val context: Context) {
         return if (chunks.isEmpty()) listOf(text.take(maxLen)) else chunks
     }
 
-    inner class StreamSpeaker {
+    inner class StreamSpeaker(private val allowBargeIn: Boolean = true) {
         private val queue = LinkedBlockingQueue<Pair<String, Future<File?>>?>()
         private val sentinel = Pair("__END__", ttsPool.submit(Callable<File?> { null }))
         private val worker: Thread
 
         init {
             cancelled = false
+            wasInterruptedByBargeIn = false
             worker = Thread {
                 var focusReq: AudioFocusRequest? = null
+                var stopBargeWatch: (() -> Unit)? = null
                 try {
                     while (!cancelled) {
                         val item = try { queue.take() } catch (_: InterruptedException) { break }
@@ -456,6 +469,7 @@ class MipuVoicePlayer(private val context: Context) {
                         if (focusReq == null) {
                             preparePhoneSpeaker(ensureMinVolume = true)
                             focusReq = requestFocus()
+                            stopBargeWatch = startBargeInIfEligible(allowBargeIn)
                         }
                         try {
                             val f = item.second.get(10, TimeUnit.SECONDS)
@@ -468,6 +482,7 @@ class MipuVoicePlayer(private val context: Context) {
                         }
                     }
                 } finally {
+                    stopBargeWatch?.invoke()
                     if (focusReq != null) abandonFocus(focusReq)
                 }
             }.apply { start() }
@@ -485,7 +500,7 @@ class MipuVoicePlayer(private val context: Context) {
         }
     }
 
-    fun createStreamSpeaker(): StreamSpeaker = StreamSpeaker()
+    fun createStreamSpeaker(allowBargeIn: Boolean = true): StreamSpeaker = StreamSpeaker(allowBargeIn)
 
     /** Soft gentle chime through phone speaker (subtle & pleasant, never jarring). */
     fun playChime(freq1: Double = 587.0, freq2: Double = 784.0, durMs: Int = 50) {

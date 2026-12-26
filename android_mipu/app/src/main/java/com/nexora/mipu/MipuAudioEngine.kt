@@ -10,11 +10,10 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -38,8 +37,8 @@ class MipuAudioEngine(private val context: Context) {
 
     companion object {
         const val SAMPLE_RATE = 16000
-        const val BLOCK_SAMPLES = 1600 // 100ms per block
-        const val BLOCK_SEC = 0.10f
+        const val BLOCK_SAMPLES = 800 // 50ms Turbo VAD frames (2x snappier end-of-turn detection!)
+        const val BLOCK_SEC = 0.05f
         private const val GOOGLE_STT_KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
     }
 
@@ -288,7 +287,7 @@ class MipuAudioEngine(private val context: Context) {
             }
         }
 
-        val padSamples = (SAMPLE_RATE * 0.18f).toInt()
+        val padSamples = (SAMPLE_RATE * 0.10f).toInt()
         val outBytes = ByteArray((total + padSamples * 2) * 2)
         var bytePos = padSamples * 2
         for (i in pcm.indices) {
@@ -304,54 +303,125 @@ class MipuAudioEngine(private val context: Context) {
     }
 
     private fun googleSttAlts(pcmBytes: ByteArray, lang: String, maxAlts: Int = 8): List<String> {
-        var conn: HttpURLConnection? = null
-        try {
-            val url = URL("https://www.google.com/speech-api/v2/recognize?client=chromium&lang=$lang&key=$GOOGLE_STT_KEY&pFilter=0")
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 5000
-                readTimeout = 7000
-                setRequestProperty("Content-Type", "audio/l16; rate=$SAMPLE_RATE")
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+        return try {
+            val url = "https://www.google.com/speech-api/v2/recognize?client=chromium&lang=$lang&key=$GOOGLE_STT_KEY&pFilter=0"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                .post(pcmBytes.toRequestBody("audio/l16; rate=$SAMPLE_RATE".toMediaType()))
+                .build()
+            MipuHttpClient.fast.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val body = resp.body?.string() ?: return emptyList()
+                val results = ArrayList<String>()
+                for (line in body.lines()) {
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty()) continue
+                    try {
+                        val json = JSONObject(trimmed)
+                        val resArr = json.optJSONArray("result") ?: continue
+                        if (resArr.length() == 0) continue
+                        val idx = json.optInt("result_index", 0).coerceIn(0, resArr.length() - 1)
+                        val alts = resArr.getJSONObject(idx).optJSONArray("alternative") ?: continue
+                        val cap = min(alts.length(), maxAlts)
+                        for (i in 0 until cap) {
+                            val t = alts.getJSONObject(i).optString("transcript", "").trim()
+                            if (t.isNotEmpty()) results.add(t)
+                        }
+                        if (results.isNotEmpty()) break
+                    } catch (_: Exception) {}
+                }
+                results
             }
-            conn.outputStream.use { os ->
-                os.write(pcmBytes)
-                os.flush()
-            }
-            if (conn.responseCode != 200) return emptyList()
-            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-            val results = ArrayList<String>()
-            for (line in body.lines()) {
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) continue
-                try {
-                    val json = JSONObject(trimmed)
-                    val resArr = json.optJSONArray("result") ?: continue
-                    if (resArr.length() == 0) continue
-                    val idx = json.optInt("result_index", 0).coerceIn(0, resArr.length() - 1)
-                    val alts = resArr.getJSONObject(idx).optJSONArray("alternative") ?: continue
-                    val cap = min(alts.length(), maxAlts)
-                    for (i in 0 until cap) {
-                        val t = alts.getJSONObject(i).optString("transcript", "").trim()
-                        if (t.isNotEmpty()) results.add(t)
-                    }
-                    if (results.isNotEmpty()) break
-                } catch (_: Exception) {}
-            }
-            return results
         } catch (_: Exception) {
-            return emptyList()
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
+            emptyList()
+        }
+    }
+
+    /**
+     * Real-Time AEC Barge-In Interrupt Monitor:
+     * Watches for sustained human speech while Mipu is speaking long replies so user can cut in
+     * anytime ("Thôi được rồi", "Dừng lại", "Mipu ơi"...) without waiting for Mipu to finish!
+     * Returns a stop() lambda to cleanly release the mic when playback ends.
+     */
+    @SuppressLint("MissingPermission")
+    fun startBargeInWatch(onInterrupt: () -> Unit): () -> Unit {
+        val active = AtomicBoolean(true)
+        val thread = Thread({
+            var rec: AudioRecord? = null
+            var aec: AcousticEchoCanceler? = null
+            var ns: NoiseSuppressor? = null
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                val bufBytes = max(minBuf * 2, BLOCK_SAMPLES * 2 * 4)
+                val r = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes)
+                if (r.state != AudioRecord.STATE_INITIALIZED) {
+                    r.release()
+                    return@Thread
+                }
+                rec = r
+                val sid = r.audioSessionId
+                aec = try { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sid)?.apply { enabled = true } else null } catch (_: Exception) { null }
+                ns = try { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sid)?.apply { enabled = true } else null } catch (_: Exception) { null }
+                r.startRecording()
+
+                val buf = ShortArray(BLOCK_SAMPLES)
+                val bleedSamples = ArrayList<Float>(10)
+                var frames = 0
+                var bleedFloor = 0.045f
+                var hits = 0
+
+                while (active.get() && !stopFlag.get()) {
+                    val n = r.read(buf, 0, BLOCK_SAMPLES)
+                    if (n <= 0) {
+                        Thread.sleep(25)
+                        continue
+                    }
+                    val (_, rms) = blockToCenteredFloatAndRms(buf, n)
+                    frames++
+                    // First 500ms (10 frames): measure Mipu's own speaker bleed to calibrate a safe override floor!
+                    if (frames <= 10) {
+                        bleedSamples.add(rms)
+                        if (frames == 10 && bleedSamples.isNotEmpty()) {
+                            bleedSamples.sort()
+                            val p75 = bleedSamples[(bleedSamples.size * 0.75f).toInt().coerceIn(0, bleedSamples.lastIndex)]
+                            bleedFloor = max(convThreshold * 4.5f, p75 * 2.15f).coerceIn(0.022f, 0.16f)
+                        }
+                        continue
+                    }
+                    if (rms > bleedFloor) {
+                        hits++
+                        if (hits >= 4) { // 200ms sustained human voice cutting over Mipu!
+                            active.set(false)
+                            MipuStateBus.log("✋ Phát hiện chủ nhân ngắt lời (Barge-In) -> dừng nói & nghe ngay!")
+                            onInterrupt()
+                            break
+                        }
+                    } else {
+                        hits = 0
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { aec?.release() } catch (_: Exception) {}
+                try { ns?.release() } catch (_: Exception) {}
+                try { rec?.stop() } catch (_: Exception) {}
+                try { rec?.release() } catch (_: Exception) {}
+            }
+        }, "MipuBargeInWatch").apply { start() }
+
+        return {
+            active.set(false)
+            try { thread.interrupt() } catch (_: Exception) {}
         }
     }
 
     fun listenOnce(
         waitTimeoutSec: Float = 12.0f,
         maxPhraseSec: Float = 9.0f,
-        silenceStopSec: Float = 0.72f,
-        isStandby: Boolean = true
+        silenceStopSec: Float = 0.42f,
+        isStandby: Boolean = true,
+        bilingual: Boolean = false
     ): List<String> {
         if (stopFlag.get()) return emptyList()
         refreshAudioDeviceSummary()
@@ -361,7 +431,7 @@ class MipuAudioEngine(private val context: Context) {
         }
 
         val speechBlocks = ArrayList<FloatArray>()
-        val preBuffer = ArrayDeque<FloatArray>(7)
+        val preBuffer = ArrayDeque<FloatArray>(11)
         var started = false
         var activeBlocks = 0
         var silentSec = 0f
@@ -378,14 +448,14 @@ class MipuAudioEngine(private val context: Context) {
             while (!stopFlag.get()) {
                 val n = session.record.read(readBuf, 0, BLOCK_SAMPLES)
                 if (n <= 0) {
-                    Thread.sleep(30)
+                    Thread.sleep(20)
                     continue
                 }
                 val (floats, rms) = blockToCenteredFloatAndRms(readBuf, n)
                 MipuStateBus.updateMicLevel(rmsToVuPercent(rms))
 
                 if (!started) {
-                    if (preBuffer.size >= 6) preBuffer.removeFirst()
+                    if (preBuffer.size >= 10) preBuffer.removeFirst()
                     preBuffer.addLast(floats)
                     if (rms > triggerThr) {
                         started = true
@@ -425,7 +495,7 @@ class MipuAudioEngine(private val context: Context) {
             MipuStateBus.updateMicLevel(0)
         }
 
-        if (stopFlag.get() || speechBlocks.isEmpty() || phraseSec < 0.25f || activeBlocks < 2) {
+        if (stopFlag.get() || speechBlocks.isEmpty() || phraseSec < 0.22f || activeBlocks < 3) {
             return emptyList()
         }
 
@@ -433,9 +503,9 @@ class MipuAudioEngine(private val context: Context) {
         if (pcmBytes.isEmpty()) return emptyList()
 
         return try {
-            if (isStandby) {
+            if (isStandby || bilingual) {
                 val fVi = sttExecutor.submit(Callable { googleSttAlts(pcmBytes, "vi-VN", 8) })
-                val fEn = if (phraseSec <= 3.5f) {
+                val fEn = if (bilingual || phraseSec <= 3.5f) {
                     sttExecutor.submit(Callable { googleSttAlts(pcmBytes, "en-US", 5) })
                 } else null
                 val vi = fVi.get(7, TimeUnit.SECONDS)

@@ -1,16 +1,13 @@
 package com.nexora.mipu
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
- * Cross-Device Phone <-> PC Control Bridge & Morning Daily Briefing Engine:
- * - Sends voice commands from Phone straight to PC Mipu 24/7 via Render Cloud Relay
- *   (works on ANY Wi-Fi or 4G even when PC local Flask server is OFF!).
- * - Builds crisp 15-second Morning Daily Briefing (exact live location & temperature + today's reminders + top 2 VN news).
+ * Cross-Device Phone <-> PC Control, Apple-Style Handoff (Open on PC + PC Screenshot -> Phone)
+ * & Morning Daily Briefing Engine (powered by MipuHttpClient HTTP/2 Keep-Alive!).
  */
 class MipuCrossDeviceBridge(
     private val locationWeather: MipuLocationWeather,
@@ -18,6 +15,7 @@ class MipuCrossDeviceBridge(
 ) {
     companion object {
         private const val DEVICE_RELAY_URL = "${MipuBrain.CLOUD_BASE_URL}/api/siri/device-cmd"
+        private const val HANDOFF_SHOT_URL = "${MipuBrain.CLOUD_BASE_URL}/api/siri/handoff/screenshot"
         private const val DEVICE_SYNC_TOKEN = "mipu_hau_29092006"
     }
 
@@ -25,7 +23,6 @@ class MipuCrossDeviceBridge(
     fun sendCommandToPc(pcCommand: String): Pair<Boolean, String> {
         val clean = pcCommand.trim()
         if (clean.isEmpty()) return Pair(false, "Chủ nhân muốn em điều khiển máy tính làm gì nè?")
-        var conn: HttpURLConnection? = null
         return try {
             val body = JSONObject().apply {
                 put("token", DEVICE_SYNC_TOKEN)
@@ -33,40 +30,78 @@ class MipuCrossDeviceBridge(
                 put("command", clean)
                 put("source", "android")
             }.toString()
-            val c = (URL(DEVICE_RELAY_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 7000
-                readTimeout = 10000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-            conn = c
-            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            if (c.responseCode == 200) {
-                MipuStateBus.log("💻 Đã gửi lệnh sang Máy tính: $clean")
-                Pair(true, "Em đã gửi lệnh \"$clean\" sang máy tính của chủ nhân rồi nè, máy tính sẽ tự thực hiện trong vài giây nữa đó ạ!")
-            } else {
-                Pair(false, "Trạm đồng bộ máy tính đang khởi động lại một chút, chủ nhân thử lại sau vài giây giúp em nhé!")
+            val req = Request.Builder()
+                .url(DEVICE_RELAY_URL)
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            MipuHttpClient.fast.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    MipuStateBus.log("💻 Đã gửi lệnh sang Máy tính: $clean")
+                    Pair(true, "Em đã gửi lệnh \"$clean\" sang máy tính của chủ nhân rồi nè, máy tính sẽ tự thực hiện trong vài giây nữa đó ạ!")
+                } else {
+                    Pair(false, "Trạm đồng bộ máy tính đang khởi động lại một chút, chủ nhân thử lại sau vài giây giúp em nhé!")
+                }
             }
         } catch (_: Exception) {
             Pair(false, "Em chưa kết nối được tới trạm đồng bộ máy tính lúc này, chủ nhân kiểm tra mạng giúp em nhé!")
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
         }
+    }
+
+    /** Apple-style Handoff: transfer currently viewed video / URL / article straight onto the big Windows PC screen! */
+    fun handoffCurrentScreenToPc(kind: String, payload: String): Pair<Boolean, String> {
+        if (payload.isBlank()) {
+            return Pair(false, "Em chưa đọc được đường link hay tên video trên màn hình lúc này! Chủ nhân nhớ bật Trợ năng Mipu và mở sẵn video hoặc bài viết muốn chuyển nhé.")
+        }
+        val cmd = "__HANDOFF_OPEN__|$kind|$payload"
+        val (ok, _) = sendCommandToPc(cmd)
+        return if (ok) {
+            val shortLabel = payload.take(55)
+            Pair(true, "Em đã chuyển \"$shortLabel\" sang máy tính để xem cho to rồi nè! Máy tính sẽ tự mở lên sau 2 đến 4 giây nữa ạ.")
+        } else {
+            Pair(false, "Em chưa kết nối được trạm Handoff sang máy tính lúc này, chủ nhân thử lại sau vài giây nhé!")
+        }
+    }
+
+    /** Request PC Mipu to capture its Windows desktop & send the JPEG straight back to this phone! */
+    fun requestPcScreenshotToPhone(): Pair<String?, String> {
+        val beforeSec = (System.currentTimeMillis() / 1000.0) - 1.0
+        val (sent, _) = sendCommandToPc("__HANDOFF_SCREENSHOT__")
+        if (!sent) {
+            return Pair(null, "Em chưa gửi được lệnh chụp màn hình sang máy tính lúc này ạ.")
+        }
+        MipuStateBus.log("📸 Đang chờ máy tính chụp và gửi ảnh màn hình về điện thoại...")
+        for (i in 0 until 13) {
+            try { Thread.sleep(1000L) } catch (_: InterruptedException) { break }
+            try {
+                val url = "$HANDOFF_SHOT_URL?token=$DEVICE_SYNC_TOKEN&after_ts=$beforeSec"
+                val req = Request.Builder().url(url).get().build()
+                MipuHttpClient.fast.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val j = JSONObject(resp.body?.string() ?: "{}")
+                        if (j.optBoolean("ready", false)) {
+                            val b64 = j.optString("image_b64", "")
+                            if (b64.length > 200) {
+                                MipuStateBus.log("🖼️ Đã nhận ảnh màn hình từ Máy tính!")
+                                return Pair(b64, "Em đã chụp màn hình máy tính và gửi về hiển thị ngay trên điện thoại cho chủ nhân rồi nè!")
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return Pair(null, "Máy tính chưa phản hồi ảnh chụp màn hình kịp lúc này. Chủ nhân kiểm tra xem máy tính có đang bật và có mạng không nhé!")
     }
 
     /** Build a crisp, warm 15-second Morning Daily Briefing (Weather + Today's Reminders + Top 2 VN News)! */
     fun buildMorningBriefing(): String {
         val parts = ArrayList<String>()
 
-        // 1. Live exact location & temperature
         val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = false, preferGpsOverPin = true)
         if (loc != null && wx != null) {
             val rainTip = if (wx.rainChance >= 55) "Khả năng mưa ${wx.rainChance} phần trăm nên nhớ mang áo mưa nha." else "Trời ${wx.descriptionVi}, khá dễ chịu."
             parts.add("Tại ${loc.shortCity} chỗ chủ nhân đang ở, nhiệt độ đang là ${wx.tempSpokenVi}. $rainTip")
         }
 
-        // 2. Today's saved reminders
         val remSummary = memoryStore.getTodayRemindersSummary()
         if (remSummary.isNotEmpty()) {
             parts.add("Lịch nhắc việc của chủ nhân hôm nay gồm có: $remSummary.")
@@ -74,7 +109,6 @@ class MipuCrossDeviceBridge(
             parts.add("Hôm nay chủ nhân chưa có lịch nhắc việc gấp nào.")
         }
 
-        // 3. Top 2 Vietnam news headlines (fast Google News VN RSS)
         val headlines = fetchTopVietnamHeadlines(2)
         if (headlines.isNotEmpty()) {
             parts.add("Điểm nhanh tin nổi bật hôm nay: ${headlines.joinToString(". Và tin thứ hai: ")}.")
@@ -88,32 +122,28 @@ class MipuCrossDeviceBridge(
     }
 
     private fun fetchTopVietnamHeadlines(limit: Int): List<String> {
-        var conn: HttpURLConnection? = null
         val out = ArrayList<String>()
         try {
-            val url = URL("https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi")
-            val c = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3500
-                readTimeout = 4000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
-            }
-            conn = c
-            if (c.responseCode == 200) {
-                val xml = BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }
-                val items = Regex("<item>([\\s\\S]*?)</item>").findAll(xml).take(limit)
-                for (it in items) {
-                    val rawTitle = Regex("<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</title>")
-                        .find(it.groupValues[1])?.groupValues?.get(1)
-                        ?.replace(Regex("\\s*-\\s*[^-]+$"), "")
-                        ?.replace(Regex("<[^>]+>"), "")
-                        ?.replace("&quot;", "")?.replace("&amp;", "&")?.trim() ?: ""
-                    if (rawTitle.length >= 10) out.add(rawTitle.take(110))
+            val req = Request.Builder()
+                .url("https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                .get()
+                .build()
+            MipuHttpClient.fast.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val xml = resp.body?.string() ?: ""
+                    val items = Regex("<item>([\\s\\S]*?)</item>").findAll(xml).take(limit)
+                    for (it in items) {
+                        val rawTitle = Regex("<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</title>")
+                            .find(it.groupValues[1])?.groupValues?.get(1)
+                            ?.replace(Regex("\\s*-\\s*[^-]+$"), "")
+                            ?.replace(Regex("<[^>]+>"), "")
+                            ?.replace("&quot;", "")?.replace("&amp;", "&")?.trim() ?: ""
+                        if (rawTitle.length >= 10) out.add(rawTitle.take(110))
+                    }
                 }
             }
-        } catch (_: Exception) {
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
-        }
+        } catch (_: Exception) {}
         return out
     }
 }

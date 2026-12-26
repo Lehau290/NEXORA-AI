@@ -20,8 +20,13 @@ object MipuStateBus {
     @Volatile var currentLocationText: String = "📍 Đang định vị..."
     @Volatile var currentWeatherText: String = "⛅ Đang cập nhật thời tiết..."
     @Volatile var autoReadMessagesEnabled: Boolean = true
+    @Volatile var bargeInEnabled: Boolean = true
     @Volatile var activeModeText: String = ""
+    @Volatile var sleepSoundText: String = ""
+    @Volatile var meetingRecording: Boolean = false
+    @Volatile var activeGameText: String = ""
     @Volatile var lastIncomingSummary: String = ""
+    @Volatile var pendingPcScreenshotB64: String? = null
 
     private val logs = ArrayList<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()

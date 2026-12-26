@@ -2,10 +2,12 @@ package com.nexora.mipu
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -13,8 +15,12 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
+import android.view.View
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -51,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var volSeekBar: SeekBar
     private lateinit var toggleBtn: Button
     private lateinit var autoPermWizardBtn: Button
+    private lateinit var modeBannerBtn: Button
     private lateinit var speakerRouteBtn: Button
     private lateinit var overlayBtn: Button
     private lateinit var callPermBtn: Button
@@ -202,6 +209,38 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { runAutoPermissionWizard() }
         }
         root.addView(autoPermWizardBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
+
+        // Live Mode Action Pill (Meeting Recorder Stop+Summarize / Sleep Sound Stop / Active Voice Game)
+        modeBannerBtn = Button(this).apply {
+            visibility = View.GONE
+            textSize = 12f
+            isAllCaps = false
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = gradientBg("#DC2626", "#991B1B", 14)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                when {
+                    MipuStateBus.meetingRecording -> {
+                        startService(Intent(this@MainActivity, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_STOP_MEETING_SUMMARY))
+                        Toast.makeText(this@MainActivity, "Đang dừng ghi âm & tóm tắt AI...", Toast.LENGTH_SHORT).show()
+                    }
+                    MipuStateBus.sleepSoundText.isNotEmpty() -> {
+                        startService(Intent(this@MainActivity, MipuBackgroundService::class.java).setAction(MipuBackgroundService.ACTION_STOP_SLEEP_SOUND))
+                    }
+                    MipuStateBus.activeGameText.isNotEmpty() -> {
+                        val i = Intent(this@MainActivity, MipuBackgroundService::class.java).apply {
+                            action = MipuBackgroundService.ACTION_TEXT_QUERY
+                            putExtra(MipuBackgroundService.EXTRA_TEXT, "Dừng chơi")
+                        }
+                        startService(i)
+                    }
+                }
+            }
+        }
+        root.addView(modeBannerBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
 
@@ -950,6 +989,75 @@ class MainActivity : AppCompatActivity() {
         volLabelTv.text = "🔊 Loa: ${(curVol * 100) / maxVol}%"
         logTv.text = MipuStateBus.getLogsText()
         logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+
+        // Live Mode Action Pill (Meeting Recorder / Sleep Sounds / Voice Game)
+        when {
+            MipuStateBus.meetingRecording -> {
+                modeBannerBtn.visibility = View.VISIBLE
+                modeBannerBtn.text = "🔴 ĐANG GHI ÂM — BẤM ĐỂ DỪNG & TÓM TẮT AI"
+                modeBannerBtn.background = gradientBg("#DC2626", "#991B1B", 14)
+            }
+            MipuStateBus.sleepSoundText.isNotEmpty() -> {
+                modeBannerBtn.visibility = View.VISIBLE
+                modeBannerBtn.text = "🌙 ${MipuStateBus.sleepSoundText} — Bấm để Tắt"
+                modeBannerBtn.background = gradientBg("#1D4ED8", "#312E81", 14)
+            }
+            MipuStateBus.activeGameText.isNotEmpty() -> {
+                modeBannerBtn.visibility = View.VISIBLE
+                modeBannerBtn.text = "${MipuStateBus.activeGameText} — Bấm để Dừng chơi"
+                modeBannerBtn.background = gradientBg("#7C3AED", "#4338CA", 14)
+            }
+            else -> {
+                modeBannerBtn.visibility = View.GONE
+            }
+        }
+
+        // Apple-style Handoff: auto-popup PC Desktop Screenshot when delivered from Windows PC!
+        val shotB64 = MipuStateBus.pendingPcScreenshotB64
+        if (!shotB64.isNullOrEmpty()) {
+            MipuStateBus.pendingPcScreenshotB64 = null
+            showPcScreenshotDialog(shotB64)
+        }
+    }
+
+    private fun showPcScreenshotDialog(b64: String) {
+        try {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+            val iv = ImageView(this).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+            AlertDialog.Builder(this)
+                .setTitle("💻 Ảnh Màn Hình Máy Tính (Handoff)")
+                .setView(iv)
+                .setPositiveButton("💾 Lưu vào Thư viện") { _, _ ->
+                    saveJpegToGallery(bytes)
+                }
+                .setNegativeButton("Đóng", null)
+                .show()
+        } catch (_: Exception) {}
+    }
+
+    private fun saveJpegToGallery(bytes: ByteArray) {
+        try {
+            val name = "Mipu_PC_${System.currentTimeMillis()}.jpg"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/MipuAI")
+                }
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                Toast.makeText(this, "✅ Đã lưu ảnh màn hình PC vào Thư viện ảnh/MipuAI!", Toast.LENGTH_LONG).show()
+            }
+        } catch (_: Exception) {
+            Toast.makeText(this, "Không lưu được ảnh lúc này.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onResume() {

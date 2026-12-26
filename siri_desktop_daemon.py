@@ -85,7 +85,7 @@ GREETING_MP3 = CACHE_DIR / "greeting_da_chu_nhan.mp3"
 GREETING_SWEET_WAV = CACHE_DIR / "greeting_cute_zephyr_v4.wav"
 
 SAMPLE_RATE = 16000
-BLOCK_DURATION = 0.1  # 100ms chunks
+BLOCK_DURATION = 0.05  # 50ms Turbo VAD frames (2x snappier end-of-turn detection!)
 BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_DURATION)
 
 _MIPU_TOKEN = (
@@ -156,16 +156,90 @@ def _mci(cmd: str) -> str:
     return buf.value
 
 
-def play_mp3_file(mp3_path: Path, cute_speed: int = 1075):
-    """Play MP3 natively on Windows via winmm MCI with bright cute female cadence."""
-    alias = f"nexora_{int(time.time() * 1000) % 100000}"
+_SPEECH_CANCEL_EVENT = threading.Event()
+_BARGE_INTERRUPTED_FLAG = [False]
+_ACTIVE_MCI_ALIAS = [""]
+_BARGE_IN_ENABLED = True
+
+
+def stop_speaking_now():
+    """Immediately cut Mipu's Windows MCI playback (<40ms) when user interrupts (Barge-In)!"""
+    _SPEECH_CANCEL_EVENT.set()
+    alias = _ACTIVE_MCI_ALIAS[0]
+    if alias:
+        try:
+            _mci(f"stop {alias}")
+            _mci(f"close {alias}")
+        except Exception:
+            pass
+
+
+def _start_pc_barge_in_watch() -> threading.Event:
+    """Monitor PC microphone during long replies so speaking 'Thôi được rồi / Dừng lại / Mipu ơi' cuts Mipu instantly!"""
+    stop_ev = threading.Event()
+    if not _BARGE_IN_ENABLED:
+        return stop_ev
+
+    def _watch():
+        try:
+            bleed = []
+            frames = 0
+            bleed_floor = 0.06
+            hits = 0
+            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE) as stream:
+                while not stop_ev.is_set() and not _SPEECH_CANCEL_EVENT.is_set():
+                    data, _ = stream.read(BLOCK_SIZE)
+                    mono = data[:, 0]
+                    mono = mono - float(np.mean(mono))
+                    rms = float(np.sqrt(np.mean(np.square(mono))))
+                    frames += 1
+                    # First 500ms (10 x 50ms frames): calibrate speaker-to-mic bleed safely
+                    if frames <= 10:
+                        bleed.append(rms)
+                        if frames == 10 and bleed:
+                            p75 = float(np.percentile(bleed, 75))
+                            bleed_floor = max(0.030, min(0.22, p75 * 2.25 + 0.012))
+                        continue
+                    if rms > bleed_floor:
+                        hits += 1
+                        if hits >= 4:  # 200ms sustained voice cutting over Mipu!
+                            log("✋ Phát hiện chủ nhân ngắt lời trên PC (Barge-In) -> dừng nói ngay!")
+                            _BARGE_INTERRUPTED_FLAG[0] = True
+                            stop_speaking_now()
+                            break
+                    else:
+                        hits = 0
+        except Exception:
+            pass
+
+    threading.Thread(target=_watch, daemon=True).start()
+    return stop_ev
+
+
+def play_mp3_file(mp3_path: Path, cute_speed: int = 1075, allow_barge_in: bool = False):
+    """Play MP3 natively on Windows via non-blocking winmm MCI so Barge-In can stop within 40ms!"""
+    if _SPEECH_CANCEL_EVENT.is_set():
+        return
+    alias = f"nexora_{int(time.time() * 1000) % 100000}_{threading.get_ident() % 1000}"
     path_str = str(mp3_path.resolve())
+    barge_stop = _start_pc_barge_in_watch() if allow_barge_in else None
     try:
+        _ACTIVE_MCI_ALIAS[0] = alias
         _mci(f'open "{path_str}" type mpegvideo alias {alias}')
         if cute_speed and cute_speed != 1000:
             _mci(f"set {alias} speed {cute_speed}")
-        _mci(f"play {alias} wait")
+        _mci(f"play {alias}")
+        t0 = time.time()
+        while not _SPEECH_CANCEL_EVENT.is_set() and (time.time() - t0) < 35.0:
+            mode = _mci(f"status {alias} mode").strip().lower()
+            if mode in ("stopped", "not ready", ""):
+                break
+            time.sleep(0.04)
     finally:
+        if barge_stop is not None:
+            barge_stop.set()
+        _ACTIVE_MCI_ALIAS[0] = ""
+        _mci(f"stop {alias}")
         _mci(f"close {alias}")
 
 
@@ -280,56 +354,71 @@ def _fetch_tts_to_file(sentence: str) -> tuple[Path | None, bool]:
 
 
 class StreamingVoiceSpeaker:
-    """Real-time pipelined TTS speaker: starts speaking Sentence #1 while Gemini & TTS prepare Sentence #2!"""
+    """Real-time pipelined TTS speaker with live PC Barge-In interrupt support!"""
 
-    def __init__(self):
+    def __init__(self, allow_barge_in: bool = True):
+        _SPEECH_CANCEL_EVENT.clear()
+        _BARGE_INTERRUPTED_FLAG[0] = False
+        self._allow_barge_in = allow_barge_in
         self._q: "queue.Queue" = queue.Queue()
         self._worker = threading.Thread(target=self._play_loop, daemon=True)
         self._worker.start()
 
     def enqueue(self, sentence: str):
+        if _SPEECH_CANCEL_EVENT.is_set():
+            return
         clean = clean_text_for_speech(sentence)
         if not clean:
             return
-        # Kick off TTS download immediately in parallel background pool!
         fut = _TTS_EXECUTOR.submit(_fetch_tts_to_file, clean)
         self._q.put(fut)
 
     def _play_loop(self):
-        while True:
-            item = self._q.get()
-            if item is None:
-                self._q.task_done()
-                break
-            try:
-                audio_path, is_temp = item.result(timeout=12.0)
-                if audio_path and audio_path.exists():
-                    try:
-                        play_audio_file(audio_path)
-                    finally:
-                        if is_temp:
-                            try:
-                                audio_path.unlink(missing_ok=True)
-                            except Exception:
-                                pass
-            except Exception as e:
-                log(f"Stream TTS warning: {e}")
-            finally:
-                self._q.task_done()
+        barge_stop = None
+        try:
+            while True:
+                item = self._q.get()
+                if item is None:
+                    self._q.task_done()
+                    break
+                try:
+                    if _SPEECH_CANCEL_EVENT.is_set():
+                        continue
+                    audio_path, is_temp = item.result(timeout=12.0)
+                    if audio_path and audio_path.exists() and not _SPEECH_CANCEL_EVENT.is_set():
+                        if barge_stop is None and self._allow_barge_in:
+                            barge_stop = _start_pc_barge_in_watch()
+                        try:
+                            play_audio_file(audio_path)
+                        finally:
+                            if is_temp:
+                                try:
+                                    audio_path.unlink(missing_ok=True)
+                                except Exception:
+                                    pass
+                except Exception as e:
+                    log(f"Stream TTS warning: {e}")
+                finally:
+                    self._q.task_done()
+        finally:
+            if barge_stop is not None:
+                barge_stop.set()
 
     def finish(self):
         self._q.put(None)
         self._worker.join(timeout=45.0)
 
 
-def speak_female(text: str, use_cached_greeting: bool = False):
-    """Speak text aloud using Mipu's ONE unified cute female voice (100% consistent, 0.35s instant, unlimited!)."""
+def speak_female(text: str, use_cached_greeting: bool = False, allow_barge_in: bool = True):
+    """Speak text aloud using Mipu's ONE unified cute female voice with Barge-In interrupt support!"""
     clean = clean_text_for_speech(text)
     if not clean:
         return
+    _SPEECH_CANCEL_EVENT.clear()
+    _BARGE_INTERRUPTED_FLAG[0] = False
 
     if use_cached_greeting and GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
-        play_mp3_file(GREETING_MP3, cute_speed=1075)
+        play_mp3_file(GREETING_MP3, cute_speed=1075, allow_barge_in=False)
         return
 
     try:
@@ -338,7 +427,7 @@ def speak_female(text: str, use_cached_greeting: bool = False):
             audio_path, is_temp = _fetch_tts_to_file(sentences[0])
             if audio_path and audio_path.exists():
                 try:
-                    play_mp3_file(audio_path, cute_speed=1075)
+                    play_mp3_file(audio_path, cute_speed=1075, allow_barge_in=(allow_barge_in and len(clean) >= 65))
                 finally:
                     if is_temp:
                         try:
@@ -347,8 +436,8 @@ def speak_female(text: str, use_cached_greeting: bool = False):
                             pass
             return
 
-        # Multi-sentence reply: prefetch sentence N+1 while sentence N plays -> silky smooth!
-        speaker = StreamingVoiceSpeaker()
+        # Multi-sentence reply: prefetch sentence N+1 while sentence N plays -> silky smooth + Barge-In!
+        speaker = StreamingVoiceSpeaker(allow_barge_in=allow_barge_in)
         for s in sentences:
             speaker.enqueue(s)
         speaker.finish()
@@ -1031,6 +1120,8 @@ _JARVIS_MEM_FILE = CACHE_DIR / "jarvis_memory.json"
 _JARVIS_MEM_LOCK = threading.Lock()
 _SPEECH_BG_LOCK = threading.Lock()
 _INTERPRETER_MODE: str | None = None  # None | "vi_en" | "en_tutor"
+_DICTATION_MODE: bool = False
+_LAST_CLOUD_SYNC_TS: float = 0.0
 
 
 def _load_jarvis_store() -> dict:
@@ -1041,12 +1132,19 @@ def _load_jarvis_store() -> dict:
                 if isinstance(raw, dict):
                     return {
                         "memories": list(raw.get("memories") or []),
+                        "deleted_memories": list(raw.get("deleted_memories") or []),
                         "notes": list(raw.get("notes") or []),
                         "reminders": list(raw.get("reminders") or []),
+                        "expenses": list(raw.get("expenses") or []),
+                        "home_address": str(raw.get("home_address") or ""),
+                        "home_ts": float(raw.get("home_ts") or 0.0),
                     }
         except Exception:
             pass
-        return {"memories": [], "notes": [], "reminders": []}
+        return {
+            "memories": [], "deleted_memories": [], "notes": [],
+            "reminders": [], "expenses": [], "home_address": "", "home_ts": 0.0,
+        }
 
 
 def _save_jarvis_store(store: dict):
@@ -1057,6 +1155,39 @@ def _save_jarvis_store(store: dict):
             log(f"Jarvis store save warning: {e}")
 
 
+def sync_pc_store_with_cloud(async_bg: bool = False) -> bool:
+    """3-Way Conflict-Free Cloud Sync (Realme C53 <-> Xiaomi Redmi Pad 2 9.7 <-> Windows PC)!"""
+    def _do():
+        global _LAST_CLOUD_SYNC_TS
+        try:
+            store = _load_jarvis_store()
+            payload = dict(store)
+            payload["token"] = _DEVICE_SYNC_TOKEN
+            r = _SIRI_SESSION.post(f"{CLOUD_NEXORA_URL}/api/siri/sync/merge", json=payload, timeout=7)
+            if r.status_code == 200:
+                st = (r.json() or {}).get("state")
+                if isinstance(st, dict):
+                    _save_jarvis_store({
+                        "memories": list(st.get("memories") or []),
+                        "deleted_memories": list(st.get("deleted_memories") or []),
+                        "notes": list(st.get("notes") or []),
+                        "reminders": list(st.get("reminders") or []),
+                        "expenses": list(st.get("expenses") or []),
+                        "home_address": str(st.get("home_address") or ""),
+                        "home_ts": float(st.get("home_ts") or 0.0),
+                    })
+                    _LAST_CLOUD_SYNC_TS = time.time()
+                    return True
+        except Exception:
+            pass
+        return False
+
+    if async_bg:
+        threading.Thread(target=_do, daemon=True).start()
+        return True
+    return _do()
+
+
 def add_pc_memory(fact: str) -> str:
     clean = (fact or "").strip(" ,.:;!?-")
     if len(clean) < 2:
@@ -1065,8 +1196,10 @@ def add_pc_memory(fact: str) -> str:
     mems = [m for m in store["memories"] if m.get("text", "").lower() != clean.lower()]
     mems.insert(0, {"text": clean[:240], "ts": time.time()})
     store["memories"] = mems[:60]
+    store["deleted_memories"] = [d for d in store.get("deleted_memories", []) if d.lower() != clean.lower()]
     _save_jarvis_store(store)
-    return f"Em đã ghi nhớ kỹ vào trí nhớ dài hạn rồi nè: \"{clean}\"! Lần sau em sẽ tự nhớ luôn nha chủ nhân."
+    sync_pc_store_with_cloud(async_bg=True)
+    return f"Em đã ghi nhớ kỹ \"{clean}\" và đồng bộ giữa máy tính, điện thoại và máy tính bảng rồi nè!"
 
 
 def forget_pc_memory(query: str) -> str:
@@ -1077,9 +1210,14 @@ def forget_pc_memory(query: str) -> str:
     before = len(store["memories"])
     store["memories"] = [m for m in store["memories"] if q not in m.get("text", "").lower()]
     removed = before - len(store["memories"])
+    dels = list(store.get("deleted_memories") or [])
+    if q not in dels:
+        dels.append(q)
+    store["deleted_memories"] = dels[-80:]
+    _save_jarvis_store(store)
+    sync_pc_store_with_cloud(async_bg=True)
     if removed > 0:
-        _save_jarvis_store(store)
-        return f"Dạ em đã xóa {removed} mục liên quan tới \"{query}\" khỏi trí nhớ rồi ạ!"
+        return f"Dạ em đã xóa {removed} mục liên quan tới \"{query}\" khỏi bộ nhớ trên cả 3 thiết bị rồi ạ!"
     return f"Em không thấy mục nào liên quan tới \"{query}\" trong trí nhớ cả chủ nhân ơi."
 
 
@@ -1088,11 +1226,16 @@ def get_pc_memories() -> list[str]:
 
 
 def get_pc_memory_prompt_block() -> str:
-    mems = get_pc_memories()[:15]
-    if not mems:
+    store = _load_jarvis_store()
+    mems = [m.get("text", "") for m in store["memories"] if m.get("text")][:15]
+    home = store.get("home_address", "").strip()
+    if not mems and not home:
         return ""
-    lines = "\n".join(f"- {m}" for m in mems)
-    return f"BỘ NHỚ CÁ NHÂN DÀI HẠN VỀ CHỦ NHÂN (luôn nhớ và vận dụng thật tự nhiên):\n{lines}"
+    lines = []
+    if home:
+        lines.append(f"- Địa chỉ nhà của chủ nhân: {home}")
+    lines.extend(f"- {m}" for m in mems)
+    return "BỘ NHỚ CÁ NHÂN DÀI HẠN ĐỒNG BỘ 3 THIẾT BỊ (luôn nhớ và vận dụng thật tự nhiên):\n" + "\n".join(lines)
 
 
 def add_pc_note(content: str) -> str:
@@ -1100,14 +1243,18 @@ def add_pc_note(content: str) -> str:
     if len(clean) < 2:
         return "Chủ nhân muốn ghi chú nội dung gì nè?"
     store = _load_jarvis_store()
+    now_ts = time.time()
     notes = store["notes"]
-    notes.insert(0, {"text": clean[:350], "date": datetime.now().strftime("%d/%m %H:%M"), "ts": time.time()})
+    notes.insert(0, {"id": f"n_{int(now_ts * 1000)}", "text": clean[:500], "date": datetime.now().strftime("%d/%m %H:%M"), "ts": now_ts})
     store["notes"] = notes[:80]
     _save_jarvis_store(store)
-    return f"Em đã lưu ghi chú nhanh rồi nè: \"{clean}\"! Lúc nào cần chủ nhân cứ bảo em đọc lại ghi chú nha."
+    sync_pc_store_with_cloud(async_bg=True)
+    return f"Em đã lưu ghi chú \"{clean}\" và đồng bộ giữa 3 thiết bị rồi nè! Lúc nào cần chủ nhân cứ bảo em đọc lại ghi chú nha."
 
 
 def search_pc_notes(query: str = "") -> str:
+    if (time.time() - _LAST_CLOUD_SYNC_TS) > 10.0:
+        sync_pc_store_with_cloud(async_bg=False)
     store = _load_jarvis_store()
     notes = store["notes"]
     if not notes:
@@ -1119,6 +1266,95 @@ def search_pc_notes(query: str = "") -> str:
     top = matched[:3]
     joined = "; ".join(f"{n['text']} (lưu lúc {n.get('date', '')})" for n in top)
     return f"Em tìm thấy ghi chú cho chủ nhân nè: {joined}. Chủ nhân có cần thêm ghi chú gì nữa không?"
+
+
+def parse_vi_money(raw_text: str) -> int:
+    """Parse Vietnamese spoken money ('35 nghìn', '70k', '1 triệu 2', '500000', '2 trăm nghìn')."""
+    t = (raw_text or "").lower().replace(",", ".")
+    m_tr = re.search(r"(\d+(?:\.\d+)?)\s*(?:triệu|tr|củ)(?:\s*(\d{1,3}))?", t)
+    if m_tr:
+        base = int(float(m_tr.group(1)) * 1_000_000)
+        ex = m_tr.group(2) or ""
+        extra = int(ex) * (100_000 if len(ex) == 1 else 10_000 if len(ex) == 2 else 1_000) if ex else 0
+        return base + extra
+    m_tk = re.search(r"(\d+(?:\.\d+)?)\s*trăm\s*(?:nghìn|ngàn|k)", t)
+    if m_tk:
+        return int(float(m_tk.group(1)) * 100_000)
+    m_k = re.search(r"(\d+(?:\.\d+)?)\s*(?:nghìn|ngàn|k\b|ngin)", t)
+    if m_k:
+        return int(float(m_k.group(1)) * 1_000)
+    m_tram = re.search(r"(\d+)\s*trăm\b", t)
+    if m_tram:
+        return int(m_tram.group(1)) * 100_000
+    m_plain = re.search(r"(\d{1,3}(?:\.\d{3})+|\d{4,9})", (raw_text or "").replace(",", "."))
+    if m_plain:
+        return int(m_plain.group(1).replace(".", ""))
+    return 0
+
+
+def format_vnd_spoken(amount: int) -> str:
+    return f"{amount:,}".replace(",", ".") + " đồng"
+
+
+def add_pc_expense(exp_type: str, amount: int, note: str) -> str:
+    if amount <= 0:
+        return "Em chưa nghe rõ số tiền bao nhiêu, chủ nhân nói lại ví dụ Ghi chi 35 nghìn uống trà sữa giúp em nhé!"
+    store = _load_jarvis_store()
+    now_ts = time.time()
+    clean_note = (note or "").strip(" ,.:;-") or ("Thu nhập" if exp_type == "income" else "Chi tiêu")
+    item = {
+        "id": f"e_{int(now_ts * 1000)}_{amount}",
+        "type": "income" if exp_type == "income" else "expense",
+        "amount": int(amount),
+        "note": clean_note[:140],
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "ts": now_ts,
+    }
+    exps = store.get("expenses") or []
+    exps.insert(0, item)
+    store["expenses"] = exps[:300]
+    _save_jarvis_store(store)
+    sync_pc_store_with_cloud(async_bg=True)
+    kind = "khoản thu" if exp_type == "income" else "khoản chi"
+    return f"Em đã ghi {kind} {format_vnd_spoken(amount)} cho mục \"{clean_note}\" và đồng bộ 3 thiết bị rồi nè!"
+
+
+def get_pc_expense_report(period: str = "today") -> str:
+    if (time.time() - _LAST_CLOUD_SYNC_TS) > 10.0:
+        sync_pc_store_with_cloud(async_bg=False)
+    store = _load_jarvis_store()
+    exps = store.get("expenses") or []
+    today = datetime.now().strftime("%Y-%m-%d")
+    month = today[:7]
+    if period == "today":
+        filt, label = [e for e in exps if e.get("date") == today], "hôm nay"
+    elif period == "month":
+        filt, label = [e for e in exps if str(e.get("date", "")).startswith(month)], "tháng này"
+    else:
+        filt, label = exps, "từ trước tới nay"
+    if not filt:
+        return f"Trong {label} chủ nhân chưa ghi khoản thu chi nào cả nè! Chủ nhân thử nói Ghi chi 35 nghìn uống trà sữa để em theo dõi giúp nhé."
+    tot_exp = sum(int(e.get("amount", 0)) for e in filt if e.get("type") != "income")
+    tot_inc = sum(int(e.get("amount", 0)) for e in filt if e.get("type") == "income")
+    recent = ", ".join(f"{e.get('note', '')} {format_vnd_spoken(int(e.get('amount', 0)))}" for e in filt[:3])
+    inc_part = f", tổng thu là {format_vnd_spoken(tot_inc)}, còn dư {format_vnd_spoken(tot_inc - tot_exp)}" if tot_inc > 0 else ""
+    return f"Báo cáo thu chi {label} của chủ nhân nè: Tổng chi là {format_vnd_spoken(tot_exp)}{inc_part}. Các khoản gần nhất gồm: {recent}."
+
+
+def set_pc_home_address(addr: str) -> str:
+    clean = (addr or "").strip(" ,.:;!?-")
+    if len(clean) < 3:
+        return "Chủ nhân đọc địa chỉ nhà muốn lưu giúp em nhé!"
+    store = _load_jarvis_store()
+    store["home_address"] = clean[:200]
+    store["home_ts"] = time.time()
+    _save_jarvis_store(store)
+    sync_pc_store_with_cloud(async_bg=True)
+    return f"Em đã lưu địa chỉ nhà của chủ nhân là \"{clean}\" và đồng bộ lên cả 3 thiết bị rồi nè!"
+
+
+def get_pc_home_address() -> str:
+    return (_load_jarvis_store().get("home_address") or "").strip()
 
 
 def parse_vi_reminder_time(text: str) -> tuple[float, str] | None:
@@ -1184,6 +1420,7 @@ def schedule_pc_reminder(trigger_ts: float, task: str) -> str:
     rems.sort(key=lambda x: x["trigger_ts"])
     store["reminders"] = rems[:40]
     _save_jarvis_store(store)
+    sync_pc_store_with_cloud(async_bg=True)
     return hhmm
 
 
@@ -1398,6 +1635,412 @@ def handle_pc_interpreter_turn(heard: str, mode: str, stream_speak: bool = True)
         return "Em chưa nghe rõ câu tiếng Anh vừa rồi, chủ nhân thử nói lại với em nha!"
 
 
+# ==============================================================================
+# MIPU v4.0.0 PC ENGINES: Sleep Sounds + Lecture Recorder + Windows Dictation
+# + Interactive Voice Games + Apple-Style Handoff (Open on PC & Screenshot -> Phone)
+# ==============================================================================
+def _pc_quick_gemini(prompt: str, max_tokens: int = 200, temperature: float = 0.4) -> str:
+    try:
+        provider = get_ai_provider("gemini")
+        parts = list(provider.stream_generate(
+            [{"role": "user", "content": prompt}],
+            system_prompt="",
+            model=Config.DEFAULT_AI_MODEL,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        ))
+        return "".join(parts).strip()
+    except Exception:
+        return ""
+
+
+class PCSleepSoundPlayer:
+    """100% offline procedural Rain / Ocean Waves / Fireplace ambient sound engine with smooth 10s fade-out timer!"""
+
+    def __init__(self):
+        self._stop_ev = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def is_playing(self) -> bool:
+        return self._thread is not None and self._thread.is_alive() and not self._stop_ev.is_set()
+
+    def stop_silent(self):
+        self._stop_ev.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        self._thread = None
+
+    def stop(self) -> str:
+        was = self.is_playing()
+        self.stop_silent()
+        return "Dạ em đã tắt âm thanh ru ngủ cho chủ nhân rồi ạ!" if was else "Hiện em không có bật âm thanh ru ngủ nào ạ."
+
+    def start(self, kind_raw: str, minutes: int = 30) -> str:
+        self.stop_silent()
+        mins = max(1, min(240, int(minutes or 30)))
+        low = (kind_raw or "").lower()
+        kind = "ocean" if ("sóng" in low or "biển" in low) else ("fire" if ("lửa" in low or "củi" in low) else "rain")
+        label = "tiếng sóng biển vỗ êm ái" if kind == "ocean" else ("tiếng lửa trại ấm áp" if kind == "fire" else "tiếng mưa rơi tí tách")
+        self._stop_ev.clear()
+
+        def _play():
+            sr = 22050
+            chunk = 2048
+            end_ts = time.time() + mins * 60.0
+            b = np.zeros(7, dtype=np.float64)
+            brown = 0.0
+            sample_idx = 0
+            try:
+                with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", blocksize=chunk) as out:
+                    while not self._stop_ev.is_set():
+                        rem = end_ts - time.time()
+                        if rem <= 0:
+                            break
+                        fade_in = min(1.0, sample_idx / (sr * 2.0))
+                        fade_out = min(1.0, rem / 10.0) if rem < 10.0 else 1.0
+                        env = float(fade_in * fade_out)
+                        white = np.random.uniform(-1.0, 1.0, chunk)
+                        buf = np.empty(chunk, dtype=np.float32)
+                        t_arr = (np.arange(chunk, dtype=np.float64) + sample_idx) / sr
+                        if kind == "ocean":
+                            for i in range(chunk):
+                                brown = (brown + 0.025 * white[i]) / 1.025
+                                buf[i] = brown
+                            swell = 0.35 + 0.65 * (0.5 + 0.5 * np.sin(2.0 * np.pi * 0.108 * t_arr))
+                            buf = (buf * 2.4 * swell * env * 0.45).astype(np.float32)
+                        elif kind == "fire":
+                            for i in range(chunk):
+                                brown = (brown + 0.032 * white[i]) / 1.032
+                                buf[i] = brown
+                            crackle = np.where(np.random.randint(0, 1800, chunk) == 0, np.random.uniform(-0.35, 0.35, chunk), 0.0)
+                            buf = ((buf * 1.9 + crackle) * env * 0.45).astype(np.float32)
+                        else:
+                            for i in range(chunk):
+                                w = white[i]
+                                b[0] = 0.99886 * b[0] + w * 0.0555179
+                                b[1] = 0.99332 * b[1] + w * 0.0750759
+                                b[2] = 0.96900 * b[2] + w * 0.1538520
+                                b[3] = 0.86650 * b[3] + w * 0.3104856
+                                b[4] = 0.55000 * b[4] + w * 0.5329522
+                                b[5] = -0.7616 * b[5] - w * 0.0168980
+                                pink = (b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + w * 0.5362) * 0.045
+                                b[6] = w * 0.115926
+                                buf[i] = pink
+                            breeze = 0.88 + 0.12 * np.sin(2.0 * np.pi * 0.07 * t_arr)
+                            buf = (buf * breeze * env * 0.55).astype(np.float32)
+                        sample_idx += chunk
+                        out.write(np.clip(buf, -0.85, 0.85).reshape(-1, 1))
+            except Exception as e:
+                log(f"PC sleep sound warning: {e}")
+
+        self._thread = threading.Thread(target=_play, daemon=True)
+        self._thread.start()
+        return f"Em đã bật {label} ru ngủ cho chủ nhân rồi nè, âm thanh sẽ êm ái tự tắt sau {mins} phút ạ!"
+
+
+_PC_SLEEP_PLAYER = PCSleepSoundPlayer()
+
+
+class PCMeetingRecorder:
+    """Continuous Lecture / Meeting Recorder on Windows PC with rolling STT & Gemini Summary saved to 3-way Notes!"""
+
+    def __init__(self):
+        self._stop_ev = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._chunks: list[str] = []
+        self._lock = threading.Lock()
+        self._topic = "Cuộc họp"
+        self._started = 0.0
+        self._rec = sr.Recognizer()
+
+    def is_recording(self) -> bool:
+        return self._thread is not None and self._thread.is_alive() and not self._stop_ev.is_set()
+
+    def start(self, topic: str = "Bài giảng / Cuộc họp"):
+        if self.is_recording():
+            return
+        self._topic = (topic or "Bài giảng / Cuộc họp").strip()
+        with self._lock:
+            self._chunks.clear()
+        self._started = time.time()
+        self._stop_ev.clear()
+        log(f"🔴 Bắt đầu ghi âm PC: {self._topic}")
+
+        def _stt_bytes(pcm_bytes: bytes):
+            try:
+                audio = sr.AudioData(pcm_bytes, SAMPLE_RATE, 2)
+                txt = self._rec.recognize_google(audio, language="vi-VN")
+                txt = (txt or "").strip()
+                if txt:
+                    stop_m = re.search(r"(?:mipu\s+(?:ơi\s+)?(?:dừng|kết\s+thúc|tắt)\s+ghi\s+âm|(?:dừng|kết\s+thúc)\s+ghi\s+âm\s+(?:và\s+)?tóm\s+tắt)", txt, re.I)
+                    if stop_m:
+                        cleaned = re.sub(stop_m.re, "", txt).strip(" ,.")
+                        if len(cleaned) >= 4:
+                            with self._lock:
+                                self._chunks.append(cleaned)
+                        threading.Thread(target=self._voice_stop_and_speak, daemon=True).start()
+                        return
+                    with self._lock:
+                        self._chunks.append(txt)
+                    log(f"📝 [Ghi âm PC]: {txt}")
+            except Exception:
+                pass
+
+        def _rec_loop():
+            buf_blocks = []
+            sec_acc = 0.0
+            peak = 0.0
+            try:
+                with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=BLOCK_SIZE) as stream:
+                    while not self._stop_ev.is_set():
+                        data, _ = stream.read(BLOCK_SIZE)
+                        mono = data[:, 0] - float(np.mean(data[:, 0]))
+                        rms = float(np.sqrt(np.mean(np.square(mono))))
+                        if rms > peak:
+                            peak = rms
+                        buf_blocks.append(mono.copy())
+                        sec_acc += BLOCK_DURATION
+                        if sec_acc >= 14.0:
+                            if peak > 0.0020 and buf_blocks:
+                                pcm = np.clip(np.concatenate(buf_blocks) * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+                                _STT_EXECUTOR.submit(_stt_bytes, pcm)
+                            buf_blocks = []
+                            sec_acc = 0.0
+                            peak = 0.0
+                if peak > 0.0018 and buf_blocks:
+                    pcm = np.clip(np.concatenate(buf_blocks) * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+                    _stt_bytes(pcm)
+            except Exception as e:
+                log(f"PC meeting recorder warning: {e}")
+
+        self._thread = threading.Thread(target=_rec_loop, daemon=True)
+        self._thread.start()
+
+    def _voice_stop_and_speak(self):
+        rep = self.stop_and_summarize()
+        with _SPEECH_BG_LOCK:
+            play_chime(587, 880, 60, 80)
+            speak_female(rep)
+
+    def stop_and_summarize(self) -> str:
+        if not self.is_recording():
+            return "Hiện em chưa bật ghi âm bài giảng hay cuộc họp nào ạ."
+        self._stop_ev.set()
+        if self._thread:
+            self._thread.join(timeout=3.5)
+        self._thread = None
+        time.sleep(0.5)
+        with self._lock:
+            full_txt = ". ".join(self._chunks).strip()
+        if len(full_txt) < 10:
+            return "Em đã dừng ghi âm nhưng chưa thu được đủ lời nói rõ ràng để tóm tắt ạ."
+        prompt = (
+            f"Hãy tóm tắt nội dung ghi âm \"{self._topic}\" sau đây thành văn nói tiếng Việt thật súc tích (tối đa 4 câu, KHÔNG markdown): "
+            f"nêu rõ các ý chính quan trọng nhất và danh sách việc cần làm.\nNội dung:\n{full_txt[:4500]}"
+        )
+        summary = _pc_quick_gemini(prompt, max_tokens=260, temperature=0.35) or f"Nội dung chính: {full_txt[:260]}"
+        add_pc_note(f"Tóm tắt {self._topic}: {summary}")
+        return f"Em đã dừng ghi âm {self._topic} và lưu bản tóm tắt đồng bộ 3 thiết bị rồi nè! Tóm tắt chính như sau: {summary}"
+
+
+_PC_MEETING_RECORDER = PCMeetingRecorder()
+
+
+def type_vietnamese_at_cursor(spoken_text: str) -> str:
+    """Windows Voice Dictation: types 100% accented Vietnamese directly into Word, Zalo PC, Facebook, Chrome via UTF-16LE Clipboard + Ctrl+V!"""
+    raw = (spoken_text or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    user32 = ctypes.windll.user32
+    KEYEVENTF_KEYUP = 0x0002
+    VK_CONTROL = 0x11
+
+    if re.search(r"^(?:xóa\s+(?:dòng|câu|chữ)\s+vừa\s+rồi|hoàn\s+tác|undo)$", low):
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        user32.keybd_event(0x5A, 0, 0, 0)  # Ctrl+Z
+        time.sleep(0.03)
+        user32.keybd_event(0x5A, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        return "Đã hoàn tác!"
+
+    if re.search(r"^(?:xuống\s+dòng|enter|gửi\s+đi)$", low):
+        user32.keybd_event(0x0D, 0, 0, 0)  # VK_RETURN
+        time.sleep(0.02)
+        user32.keybd_event(0x0D, 0, KEYEVENTF_KEYUP, 0)
+        return "Xuống dòng!"
+
+    # Natural Vietnamese voice punctuation substitutions
+    text = re.sub(r"\s*xuống\s+dòng\s*", "\r\n", raw, flags=re.I)
+    text = re.sub(r"\s*dấu\s+chấm\s*", ". ", text, flags=re.I)
+    text = re.sub(r"\s*dấu\s+phẩy\s*", ", ", text, flags=re.I)
+    text = re.sub(r"\s*dấu\s+hỏi\s*", "? ", text, flags=re.I)
+    text = re.sub(r"\s*dấu\s+chấm\s+than\s*", "! ", text, flags=re.I)
+    if not text.endswith(("\n", " ", ".", ",", "?", "!")):
+        text = text + " "
+
+    try:
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run(["clip"], input=text.encode("utf-16le"), creationflags=cf, timeout=2, check=True)
+        time.sleep(0.04)
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        user32.keybd_event(0x56, 0, 0, 0)  # Ctrl+V
+        time.sleep(0.03)
+        user32.keybd_event(0x56, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        log(f"[✍️ Gõ văn bản PC]: {text.strip()}")
+        return text.strip()
+    except Exception as e:
+        log(f"Dictation paste warning: {e}")
+        return ""
+
+
+class PCVoiceGames:
+    """Interactive Voice Games on Windows PC (Word Chain / Riddles / Knowledge Quiz with live score!)."""
+
+    def __init__(self):
+        self.mode: str | None = None  # None | "word_chain" | "riddle" | "quiz"
+        self.score = 0
+        self.rounds = 0
+        self.last_word = ""
+        self.used: set[str] = set()
+        self.cur_q = ""
+        self.cur_a = ""
+        self.cur_hint = ""
+        self.quiz_topic = "kiến thức tổng hợp"
+        self.bank = [
+            "hoa hồng", "hồng hào", "hào quang", "quang hợp", "hợp tác", "tác phẩm", "phẩm chất", "chất lượng",
+            "lượng giác", "giác quan", "quan tâm", "tâm trạng", "trạng thái", "thái độ", "độ cao", "cao nguyên",
+            "nguyên tắc", "tắc đường", "đường phố", "phố cổ", "cổ tích", "tích cực", "cực kỳ", "kỳ diệu",
+            "mùa xuân", "xuân xanh", "xanh lá", "lá cây", "cây cối", "mặt trời", "trời xanh", "sóng biển",
+            "biển cả", "cả nhà", "nhà cửa", "cửa sổ", "sổ tay", "tay lái", "lái xe", "xe máy", "máy tính",
+            "tính toán", "toán học", "học sinh", "sinh viên", "đồng hồ", "hồ nước", "nước ngọt", "ngọt ngào",
+        ]
+
+    @staticmethod
+    def _strip_accents(s: str) -> str:
+        import unicodedata
+        n = unicodedata.normalize("NFD", (s or "").lower())
+        return "".join(c for c in n if unicodedata.category(c) != "Mn").replace("đ", "d").strip()
+
+    def is_playing(self) -> bool:
+        return self.mode is not None
+
+    def stop(self) -> str:
+        if not self.mode:
+            return "Hiện mình chưa chơi trò nào ạ."
+        s, r = self.score, self.rounds
+        self.mode = None
+        return f"Kết thúc trò chơi rồi nè! Tổng điểm của chủ nhân là {s} điểm sau {r} lượt, chơi đỉnh quá luôn! Lần sau rảnh chơi tiếp với em nha."
+
+    def start_word_chain(self) -> str:
+        self.mode = "word_chain"
+        self.score, self.rounds, self.used = 0, 0, set()
+        self.last_word = random.choice(["hoa hồng", "mặt trời", "sóng biển", "đồng hồ", "mùa xuân", "máy tính"])
+        self.used.add(self._strip_accents(self.last_word))
+        need = self.last_word.split()[-1]
+        return f"Chơi nối từ luôn nè! Em đi trước nha: \"{self.last_word}\". Tới lượt chủ nhân nối từ bắt đầu bằng chữ \"{need}\" đi ạ! Muốn nghỉ cứ nói Dừng chơi nhé."
+
+    def start_riddle(self) -> str:
+        self.mode, self.score, self.rounds = "riddle", 0, 0
+        return "Chơi đố vui hại não nha! " + self._next_riddle()
+
+    def start_quiz(self, topic: str) -> str:
+        self.mode, self.score, self.rounds = "quiz", 0, 0
+        self.quiz_topic = (topic or "kiến thức tổng hợp").strip()
+        return f"Bắt đầu hỏi trắc nghiệm chủ đề {self.quiz_topic} nha chủ nhân! " + self._next_quiz()
+
+    def _next_riddle(self) -> str:
+        raw = _pc_quick_gemini("Tạo 1 câu đố vui hại não hoặc đố mẹo tiếng Việt hài hước, dưới 25 từ. CHỈ trả về JSON: {\"q\":\"câu đố\",\"a\":\"đáp án ngắn\",\"hint\":\"gợi ý ngắn\"}.")
+        m = re.search(r"\{[\s\S]*\}", raw)
+        obj = json.loads(m.group(0)) if m else {}
+        self.cur_q = (obj.get("q") or "Cái gì càng rửa thì càng bẩn?").strip()
+        self.cur_a = (obj.get("a") or "Nước").strip()
+        self.cur_hint = (obj.get("hint") or "Thứ mình dùng để rửa tay rửa mặt mỗi ngày á!").strip()
+        return f"Câu đố nè: {self.cur_q} Chủ nhân đoán xem là gì?"
+
+    def _next_quiz(self) -> str:
+        raw = _pc_quick_gemini(f"Tạo 1 câu hỏi trắc nghiệm ngắn về chủ đề \"{self.quiz_topic}\" có 3 đáp án A, B, C (dưới 35 từ, dễ đọc). CHỈ trả về JSON: {{\"q\":\"câu hỏi kèm A B C\",\"a\":\"A hoặc B hoặc C kèm đáp án\",\"explain\":\"giải thích 1 câu ngắn\"}}.")
+        m = re.search(r"\{[\s\S]*\}", raw)
+        obj = json.loads(m.group(0)) if m else {}
+        self.cur_q = (obj.get("q") or "Từ tiếng Anh nào có nghĩa là kiên nhẫn: A là Patient, B là Present, hay C là Parent?").strip()
+        self.cur_a = (obj.get("a") or "A. Patient").strip()
+        self.cur_hint = (obj.get("explain") or "Patient nghĩa là kiên nhẫn đó chủ nhân.").strip()
+        return f"Câu hỏi số {self.rounds + 1}: {self.cur_q}"
+
+    def handle_turn(self, text: str) -> str:
+        low = (text or "").lower().strip()
+        if re.search(r"(dừng\s+chơi|nghỉ\s+chơi|thoát\s+trò\s+chơi|thôi\s+không\s+chơi|kết\s+thúc\s+trò\s+chơi)", low):
+            return self.stop()
+        if self.mode == "word_chain":
+            clean = text.strip(" ,.:;!?-")
+            words = clean.split()
+            need = self.last_word.split()[-1]
+            if len(words) < 2 or len(words) > 4:
+                return f"Chủ nhân đọc một từ ghép 2 tiếng bắt đầu bằng chữ \"{need}\" nha!"
+            if self._strip_accents(words[0]) != self._strip_accents(need):
+                return f"Úi chưa khớp rồi nè! Từ của em là \"{self.last_word}\", chủ nhân nối bắt đầu bằng chữ \"{need}\" thử lại nha!"
+            norm = self._strip_accents(clean)
+            if norm in self.used:
+                return f"Từ \"{clean}\" dùng rồi nha chủ nhân! Nghĩ từ khác bắt đầu bằng \"{need}\" đi nè."
+            self.used.add(norm)
+            self.score += 10
+            self.rounds += 1
+            u_last = words[-1].lower()
+            cand = next((w for w in self.bank if self._strip_accents(w) not in self.used and self._strip_accents(w.split()[0]) == self._strip_accents(u_last)), None)
+            if not cand:
+                ai_w = _pc_quick_gemini(f"Đang chơi nối từ tiếng Việt. Người chơi vừa nối \"{clean}\". Trả lời CHỈ MỘT từ ghép tiếng Việt 2 tiếng bắt đầu bằng \"{u_last}\". Không giải thích.", max_tokens=20)
+                ai_w = " ".join(re.sub(r"[\"'.,!?\n]", " ", ai_w).split()[:2]).lower()
+                if len(ai_w.split()) == 2 and self._strip_accents(ai_w.split()[0]) == self._strip_accents(u_last) and self._strip_accents(ai_w) not in self.used:
+                    cand = ai_w
+            if not cand:
+                self.score += 20
+                saved = self.score
+                re_msg = self.start_word_chain()
+                self.score = saved
+                return f"Ái chà em bí từ bắt đầu bằng \"{u_last}\" rồi, chủ nhân thắng được cộng 20 điểm thành {self.score} điểm! Chơi ván mới nha: {re_msg}"
+            self.used.add(self._strip_accents(cand))
+            self.last_word = cand
+            return f"Chuẩn luôn, cộng 10 điểm thành {self.score} điểm! Em nối tiếp: \"{cand}\". Tới lượt chủ nhân nối bằng chữ \"{cand.split()[-1]}\" nè!"
+
+        if self.mode == "riddle":
+            if re.search(r"(gợi\s+ý|mách\s+nhỏ|khó\s+quá)", low):
+                return f"Gợi ý nhỏ cho chủ nhân nè: {self.cur_hint}. Chủ nhân đoán lại xem!"
+            if re.search(r"(bỏ\s+qua|đáp\s+án|chịu\s+thua|không\s+biết)", low):
+                self.rounds += 1
+                ans = self.cur_a
+                return f"Hí hí đáp án là \"{ans}\" đó chủ nhân! Điểm hiện tại {self.score} điểm. {self._next_riddle()}"
+            ok = self._strip_accents(self.cur_a) in self._strip_accents(low)
+            if not ok:
+                jr = _pc_quick_gemini(f"Câu đố: \"{self.cur_q}\". Đáp án: \"{self.cur_a}\". Trả lời của người chơi: \"{text}\". Có đúng không? CHỈ trả về JSON: {{\"correct\":true/false}}.")
+                m = re.search(r"\{[\s\S]*\}", jr)
+                ok = bool((json.loads(m.group(0)) if m else {}).get("correct", False))
+            self.rounds += 1
+            ans = self.cur_a
+            if ok:
+                self.score += 10
+                return f"Đỉnh quá chủ nhân ơi, đúng là \"{ans}\" luôn! Cộng 10 điểm thành {self.score} điểm rồi nè. {self._next_riddle()}"
+            return f"Gần đúng rồi á! Đáp án là \"{ans}\" nè. Điểm hiện tại {self.score} điểm. {self._next_riddle()}"
+
+        if self.mode == "quiz":
+            if re.search(r"(bỏ\s+qua|đáp\s+án|không\s+biết)", low):
+                self.rounds += 1
+                ans, exp = self.cur_a, self.cur_hint
+                return f"Đáp án đúng là {ans} nha! {exp} Điểm hiện tại {self.score} điểm. {self._next_quiz()}"
+            letter = (self.cur_a.strip()[:1] or "a").lower()
+            ok = bool(re.search(rf"\b{letter}\b", low)) or (self._strip_accents(self.cur_a) in self._strip_accents(low))
+            self.rounds += 1
+            ans, exp = self.cur_a, self.cur_hint
+            if ok:
+                self.score += 10
+                return f"Chính xác luôn, cộng 10 điểm thành {self.score} điểm! {exp} {self._next_quiz()}"
+            return f"Chưa trúng câu này rồi nè, đáp án đúng là {ans} ạ! {exp} Điểm hiện tại {self.score} điểm. {self._next_quiz()}"
+        return ""
+
+
+_PC_VOICE_GAMES = PCVoiceGames()
+
+
 def _clean_remote_pc_cmd(raw_cmd: str) -> str:
     """Strip redundant 'trên máy tính' from phone-relayed commands while preserving power commands ('tắt máy tính')."""
     c = (raw_cmd or "").strip()
@@ -1408,11 +2051,56 @@ def _clean_remote_pc_cmd(raw_cmd: str) -> str:
     return cleaned or c
 
 
+def _handle_handoff_command(raw_cmd: str) -> bool:
+    """Handle Apple-style Handoff commands sent from Phone -> PC (Open video/URL OR Send PC Screenshot back to Phone)."""
+    if raw_cmd == "__HANDOFF_SCREENSHOT__":
+        log("[📸 Handoff] Điện thoại yêu cầu chụp màn hình PC gửi về...")
+        b64 = capture_pc_screen_jpeg_b64()
+        if b64:
+            try:
+                _SIRI_SESSION.post(
+                    f"{CLOUD_NEXORA_URL}/api/siri/handoff/screenshot",
+                    json={"token": _DEVICE_SYNC_TOKEN, "image_b64": b64},
+                    timeout=12,
+                )
+                log("[📸 Handoff] Đã tải ảnh chụp màn hình PC lên Cloud cho Điện thoại!")
+                with _SPEECH_BG_LOCK:
+                    play_chime(659, 988, 55, 70)
+                    speak_female("Em vừa chụp màn hình máy tính gửi về điện thoại cho chủ nhân xem rồi ạ!", allow_barge_in=False)
+            except Exception as e:
+                log(f"Handoff screenshot upload warning: {e}")
+        return True
+
+    if raw_cmd.startswith("__HANDOFF_OPEN__|"):
+        parts = raw_cmd.split("|", 2)
+        kind = parts[1] if len(parts) > 1 else "search"
+        payload = (parts[2] if len(parts) > 2 else "").strip()
+        if payload:
+            log(f"[🚀 Handoff ĐT -> PC]: [{kind}] {payload}")
+            if kind == "url" and payload.startswith(("http://", "https://")):
+                webbrowser.open(payload)
+            elif kind == "youtube":
+                open_youtube_video_directly(payload)
+            elif kind == "tiktok":
+                webbrowser.open("https://www.tiktok.com/search?q=" + urllib.parse.quote(payload))
+            else:
+                webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(payload))
+            with _SPEECH_BG_LOCK:
+                play_chime(659, 988, 55, 75)
+                speak_female("Em đã chuyển nội dung từ điện thoại mở lên màn hình lớn máy tính cho chủ nhân rồi nè!", allow_barge_in=False)
+        return True
+    return False
+
+
 def _start_pc_jarvis_background_workers():
-    """Start PC Timed Reminder Ticker (15s) + Cross-Device Phone -> PC Cloud Relay Poller (4s)."""
+    """Start PC Timed Reminder Ticker (15s) + 3-Way Cloud Sync (45s) + Cross-Device Handoff & Relay Poller (3.5s)."""
     def _reminder_loop():
+        sync_tick = 0
         while True:
             try:
+                if sync_tick % 3 == 0:
+                    sync_pc_store_with_cloud(async_bg=False)
+                sync_tick += 1
                 store = _load_jarvis_store()
                 now = time.time()
                 fired = []
@@ -1424,6 +2112,7 @@ def _start_pc_jarvis_background_workers():
                         changed = True
                 if changed:
                     _save_jarvis_store(store)
+                    sync_pc_store_with_cloud(async_bg=True)
                 for rem in fired:
                     msg = f"Dạ chủ nhân ơi, đến giờ nhắc việc rồi nè: {rem.get('task', '')}!"
                     log(f"[Nhắc việc đến giờ]: {msg}")
@@ -1435,7 +2124,7 @@ def _start_pc_jarvis_background_workers():
             time.sleep(15)
 
     def _cross_device_poll_loop():
-        time.sleep(5)
+        time.sleep(4)
         while True:
             try:
                 r = _SIRI_SESSION.get(
@@ -1449,6 +2138,8 @@ def _start_pc_jarvis_background_workers():
                         raw_cmd = (item.get("command") or "").strip()
                         if not raw_cmd:
                             continue
+                        if _handle_handoff_command(raw_cmd):
+                            continue
                         exec_cmd = _clean_remote_pc_cmd(raw_cmd)
                         log(f"[💻 Lệnh từ Điện thoại -> Máy tính]: {raw_cmd} => {exec_cmd}")
                         with _SPEECH_BG_LOCK:
@@ -1458,7 +2149,7 @@ def _start_pc_jarvis_background_workers():
                                 speak_female(reply)
             except Exception:
                 pass
-            time.sleep(4)
+            time.sleep(3.5)
 
     threading.Thread(target=_reminder_loop, daemon=True).start()
     threading.Thread(target=_cross_device_poll_loop, daemon=True).start()
@@ -1491,8 +2182,111 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
     norm_cmd = POLITE_PREFIX_RE.sub("", cmd).strip() or cmd
     p = norm_cmd.lower()
 
+    # 0.85 BARGE-IN QUICK STOP, WINDOWS VOICE DICTATION, VOICE GAMES, SLEEP SOUNDS, RECORDER, EXPENSES & GPS MAPS!
+    global _INTERPRETER_MODE, _DICTATION_MODE
+    if re.match(r"^(?:thôi\s+được\s+rồi|được\s+rồi|dừng\s+lại|dừng\s+nói|ngưng\s+lại|ngưng\s+đi|im\s+lặng)$", p):
+        stop_speaking_now()
+        if _PC_SLEEP_PLAYER.is_playing():
+            _PC_SLEEP_PLAYER.stop_silent()
+        if _PC_VOICE_GAMES.is_playing():
+            return _PC_VOICE_GAMES.stop()
+        return "Dạ em dừng rồi ạ, chủ nhân cần gì cứ nói nha!"
+
+    # Windows Voice Dictation Mode ("Mipu bật chế độ gõ văn bản" -> types Vietnamese directly into Word/Zalo/Facebook!)
+    if re.search(r"(?:tắt|dừng|thoát)\s+(?:chế\s+độ\s+)?gõ\s+(?:văn\s+bản|chữ)", p):
+        _DICTATION_MODE = False
+        return "Em đã tắt chế độ gõ văn bản rồi nè! Chủ nhân cần em giúp gì tiếp không ạ?"
+    if re.search(r"(?:bật|bắt\s+đầu|mở)\s+(?:chế\s+độ\s+)?(?:gõ\s+(?:văn\s+bản|chữ)|nhập\s+liệu\s+giọng\s+nói)", p):
+        _DICTATION_MODE = True
+        return "Em đã bật chế độ gõ văn bản tiếng Việt rồi nè! Chủ nhân đặt con trỏ vào Word, Zalo hay Facebook rồi nói tới đâu em gõ chuẩn dấu tới đó nha. Xong chỉ cần nói Tắt chế độ gõ văn bản ạ!"
+    if _DICTATION_MODE:
+        type_vietnamese_at_cursor(cmd)
+        return ""
+
+    # Interactive Voice Games on PC (Nối từ / Đố vui hại não / Trắc nghiệm)
+    if _PC_VOICE_GAMES.is_playing():
+        return _PC_VOICE_GAMES.handle_turn(cmd)
+    if re.search(r"(chơi\s+nối\s+từ|nối\s+từ\s+(?:đi|nhé|nha|với\s+tôi))", p):
+        return _PC_VOICE_GAMES.start_word_chain()
+    if re.search(r"(đố\s+vui(?:\s+hại\s+não)?|chơi\s+đố\s+vui|đố\s+mẹo)", p):
+        return _PC_VOICE_GAMES.start_riddle()
+    quiz_m = re.search(r"(?:hỏi\s+trắc\s+nghiệm|chơi\s+trắc\s+nghiệm|đố\s+trắc\s+nghiệm|trắc\s+nghiệm)(?:\s+(?:môn|chủ\s+đề|về))?\s*(.*)$", norm_cmd, re.I)
+    if quiz_m:
+        topic = re.sub(r"(?:đi|nhé|nha|với\s+tôi|cho\s+tôi)$", "", quiz_m.group(1), flags=re.I).strip()
+        return _PC_VOICE_GAMES.start_quiz(topic)
+
+    # Sleep Ambient Sounds (Rain / Ocean / Fire + Auto Timer) & Bedtime Story
+    if re.search(r"(tắt|dừng)\s+(?:tiếng\s+)?(?:mưa(?:\s+rơi)?|sóng\s+biển|lửa\s+trại|âm\s+thanh\s+ru\s+ngủ|ru\s+ngủ)", p):
+        return _PC_SLEEP_PLAYER.stop()
+    if re.search(r"(?:bật|phát|mở|nghe)?\s*(?:tiếng\s+)?(?:mưa\s+rơi|tiếng\s+mưa|sóng\s+biển|lửa\s+trại|âm\s+thanh\s+ru\s+ngủ)", p):
+        hm = re.search(r"(\d{1,2})\s*(?:giờ|tiếng)", p)
+        mm = re.search(r"(\d{1,3})\s*phút", p)
+        mins = (int(hm.group(1)) * 60 if hm else 0) + (int(mm.group(1)) if mm else 0) or 30
+        return _PC_SLEEP_PLAYER.start(p, mins)
+    if re.search(r"(kể\s+(?:một\s+)?(?:câu\s+)?chuyện\s+ru\s+ngủ|chuyện\s+dễ\s+ngủ|ru\s+tôi\s+ngủ)", p):
+        return _pc_quick_gemini(
+            "Hãy kể một câu chuyện ru ngủ tiếng Việt thật êm dịu, ấm áp, thơ mộng trong khoảng 5 câu ngắn nhẹ nhàng (không markdown) để giúp chủ nhân dễ ngủ.",
+            max_tokens=260,
+            temperature=0.75,
+        ) or "Ngày xửa ngày xưa, bên ngọn đồi gió mát có ngôi nhà nhỏ dưới ánh trăng bạc dịu dàng. Chúc chủ nhân thả lỏng đôi vai và chìm vào giấc ngủ thật ngon nhé."
+
+    # Lecture / Meeting Recorder & AI Summary on PC
+    if re.search(r"(dừng|kết\s+thúc|tắt)\s+ghi\s+âm", p) or (_PC_MEETING_RECORDER.is_recording() and "tóm tắt" in p):
+        return _PC_MEETING_RECORDER.stop_and_summarize()
+    if re.search(r"(?:bắt\s+đầu\s+)?ghi\s+âm\s+(?:bài\s+giảng|cuộc\s+họp|lớp\s+học|buổi\s+họp|nội\s+dung)", p):
+        topic = "Bài giảng" if ("bài giảng" in p or "lớp học" in p) else "Cuộc họp"
+        msg = f"Dạ em bắt đầu ghi âm {topic} ngay bây giờ ạ! Khi nào xong chủ nhân chỉ cần nói Mipu dừng ghi âm để em tóm tắt lưu vào ghi chú đồng bộ 3 thiết bị nhé!"
+        if stream_speak:
+            speak_female(msg, allow_barge_in=False)
+            time.sleep(0.2)
+        _PC_MEETING_RECORDER.start(topic)
+        return "" if stream_speak else msg
+
+    # 3-Way Cloud Sync & AI Expense Tracker on PC
+    if re.search(r"đồng\s+bộ\s+(?:dữ\s+liệu|bộ\s+nhớ|ghi\s+chú|3\s+thiết\s+bị)", p):
+        ok = sync_pc_store_with_cloud(async_bg=False)
+        return "Em đã đồng bộ xong 100 phần trăm bộ nhớ, ghi chú, nhắc việc và sổ thu chi giữa Máy tính, Điện thoại và Máy tính bảng rồi nè!" if ok else "Mạng đồng bộ hơi chậm, chủ nhân thử lại sau vài giây giúp em nhé!"
+    if re.search(r"(?:báo\s+cáo\s+thu\s+chi|xem\s+(?:sổ\s+)?thu\s+chi|kiểm\s+tra\s+chi\s+tiêu|(?:hôm\s+nay|tháng\s+này|tổng\s+cộng)?.*tiêu\s+(?:hết\s+)?bao\s+nhiêu)", p):
+        period = "month" if ("tháng này" in p or "tháng" in p) else ("all" if ("tất cả" in p or "tổng cộng" in p) else "today")
+        return get_pc_expense_report(period)
+    if re.search(r"^(?:ghi\s+chi(?:\s+tiêu)?|chi\s+tiêu|ghi\s+thu(?:\s+nhập)?|thu\s+nhập|tôi\s+vừa\s+(?:tiêu|chi|mua|đổ\s+xăng|thu)|hôm\s+nay\s+(?:chi|tiêu|thu)|đổ\s+xăng|ăn\s+(?:sáng|trưa|tối)\s+hết)", p):
+        amt = parse_vi_money(norm_cmd)
+        if amt > 0:
+            is_inc = bool(re.search(r"(?:ghi\s+thu|thu\s+nhập|nhận\s+lương|hôm\s+nay\s+thu|vừa\s+thu)", p))
+            clean_note = re.sub(r"^(?:ghi\s+chi(?:\s+tiêu)?|chi\s+tiêu|ghi\s+thu(?:\s+nhập)?|thu\s+nhập|tôi\s+vừa\s+(?:tiêu|chi|thu)|hôm\s+nay\s+(?:chi|tiêu|thu))\s*", "", norm_cmd, flags=re.I)
+            clean_note = re.sub(r"\b\d+(?:[.,]\d+)?\s*(?:triệu|tr|củ|trăm\s*(?:nghìn|ngàn|k)|nghìn|ngàn|k|đồng)?(?:\s*\d{1,3})?\b", "", clean_note, flags=re.I)
+            clean_note = re.sub(r"\b(?:hết|tiền)\b", "", clean_note, flags=re.I)
+            clean_note = re.sub(r"\s+", " ", clean_note).strip(" ,.:;-")
+            return add_pc_expense("income" if is_inc else "expense", amt, clean_note)
+
+    # Smart Google Maps GPS Directions & Home Address on PC
+    save_home_m = re.search(r"(?:lưu\s+địa\s+chỉ\s+nhà(?:\s+tôi)?(?:\s+(?:ở|là))?|địa\s+chỉ\s+nhà\s+(?:tôi|mình)\s+(?:ở|là)|nhà\s+tôi\s+ở)\s+(.{3,160})$", norm_cmd, re.I)
+    if save_home_m and not re.search(r"(?:đâu|chỗ\s+nào)", save_home_m.group(1), re.I):
+        return set_pc_home_address(save_home_m.group(1))
+    if re.search(r"(?:dẫn\s+đường|chỉ\s+đường)\s+về\s+nhà", p):
+        sync_pc_store_with_cloud(async_bg=False)
+        home = get_pc_home_address()
+        if not home:
+            return "Chủ nhân chưa lưu địa chỉ nhà nè! Chủ nhân nói Lưu địa chỉ nhà tôi là kèm tên đường để em lưu lại nhé."
+        loc = get_current_pc_location(force_refresh=False)
+        origin_q = f"&origin={loc['lat']},{loc['lon']}" if loc else ""
+        open_fn(f"https://www.google.com/maps/dir/?api=1{origin_q}&destination={urllib.parse.quote(home)}")
+        return f"Em đã mở Google Maps chỉ đường về nhà tại {home} cho chủ nhân rồi nè!"
+    nav_m = re.search(r"(?:(?:chỉ\s+đường|dẫn\s+đường)\s+(?:tới|đến|đi|ra|tìm)?\s*(.+)|tìm\s+(.+?)\s+(?:gần\s+đây(?:\s+nhất)?|gần\s+tôi(?:\s+nhất)?|quanh\s+đây))$", norm_cmd, re.I)
+    if nav_m:
+        dest = (nav_m.group(1) or nav_m.group(2) or "").strip(" ,.:;!?-")
+        dest = re.sub(r"\s+(?:không\s+kẹt\s+xe|nhanh\s+nhất|giúp\s+tôi|cho\s+tôi)$", "", dest, flags=re.I).strip()
+        if len(dest) >= 2:
+            loc = get_current_pc_location(force_refresh=False)
+            is_nearby = bool(re.search(r"(gần\s+đây|gần\s+tôi|quanh\s+đây)", p))
+            if is_nearby and loc:
+                open_fn(f"https://www.google.com/maps/search/{urllib.parse.quote(dest)}/@{loc['lat']},{loc['lon']},15z")
+                return f"Em đã mở Google Maps tìm \"{dest}\" gần vị trí của chủ nhân nhất rồi nè!"
+            origin_q = f"&origin={loc['lat']},{loc['lon']}" if loc else ""
+            open_fn(f"https://www.google.com/maps/dir/?api=1{origin_q}&destination={urllib.parse.quote(dest)}")
+            return f"Em đã mở chỉ đường Google Maps tới \"{dest}\" cho chủ nhân rồi nè!"
+
     # 0.9 2-Way Live Interpreter & English Tutor toggles + active turn handling
-    global _INTERPRETER_MODE
     if re.search(r"(?:tắt|dừng|thoát)\s+(?:chế\s+độ\s+)?(?:phiên\s+dịch|dịch\s+trực\s+tiếp|luyện\s+(?:nói\s+)?tiếng\s+anh)", p):
         _INTERPRETER_MODE = None
         return "Em đã tắt chế độ phiên dịch và quay lại trò chuyện tiếng Việt bình thường với chủ nhân rồi nè!"
@@ -2219,7 +3013,7 @@ class ContinuousMicListener:
 
                     if not started:
                         pre_buffer.append(raw_mono.copy())
-                        if len(pre_buffer) > 6:
+                        if len(pre_buffer) > 10:
                             pre_buffer.pop(0)
                         if rms > trigger_thr:
                             started = True
@@ -2258,12 +3052,12 @@ class ContinuousMicListener:
             time.sleep(1.0)
             return [] if return_alternatives else ""
 
-        # Ignore single-block transient clicks (<= 100ms), but keep even short soft words (>= 200ms)
-        if not speech_blocks or phrase_sec < 0.25 or active_blocks < 2:
+        # Ignore brief transient clicks (< 150ms), but keep even short soft words (>= 220ms)
+        if not speech_blocks or phrase_sec < 0.22 or active_blocks < 3:
             return [] if return_alternatives else ""
 
         pcm_float = self._enhance_soft_voice(speech_blocks, release_thr)
-        pad = np.zeros(int(SAMPLE_RATE * 0.18), dtype=np.float32)
+        pad = np.zeros(int(SAMPLE_RATE * 0.10), dtype=np.float32)
         pcm_padded = np.concatenate([pad, pcm_float, pad])
         pcm_bytes = np.clip(pcm_padded * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
@@ -2307,7 +3101,7 @@ class ContinuousMicListener:
 
 def main():
     _mutex = ensure_single_instance()
-    log("=== NEXORA MIPU BACKGROUND DAEMON v3.0.0 JARVIS ĐÃ KHỞI ĐỘNG (CHẾ ĐỘ ĐỘC LẬP 24/7) ===")
+    log("=== NEXORA MIPU BACKGROUND DAEMON v4.0.0 SUPER JARVIS ĐÃ KHỞI ĐỘNG (CHẾ ĐỘ ĐỘC LẬP 24/7) ===")
     preload_greeting()
     _start_pc_jarvis_background_workers()
 
@@ -2339,9 +3133,14 @@ def main():
 
     while True:
         try:
+            # Do not compete for Windows mic while Lecture/Meeting Recorder is actively capturing!
+            if _PC_MEETING_RECORDER.is_recording():
+                time.sleep(0.6)
+                continue
+
             # CONTINUOUS CONVERSATION MODE: Ultra-sensitive whisper ear + 3-minute idle window (or unlimited!)
             if in_conversation:
-                if not always_chat_mode:
+                if not always_chat_mode and not _DICTATION_MODE:
                     remaining = CONV_IDLE_TIMEOUT_SEC - (time.time() - conv_last_activity)
                     if remaining <= 0.5:
                         log("[Kết thúc phiên hội thoại liên tục do im lặng 3 phút -> quay về chế độ chờ Hey Mipu]")
@@ -2357,7 +3156,7 @@ def main():
                     heard = listener.listen_once(
                         wait_timeout=wait_slice,
                         max_phrase_sec=12.0,
-                        silence_stop_sec=0.65,
+                        silence_stop_sec=0.55,
                         sensitive=True,
                         bilingual=True,
                         prefer_en=(_INTERPRETER_MODE == "en_tutor"),
@@ -2365,8 +3164,8 @@ def main():
                 else:
                     heard = listener.listen_once(
                         wait_timeout=wait_slice,
-                        max_phrase_sec=12.0,
-                        silence_stop_sec=0.55,
+                        max_phrase_sec=14.0 if _DICTATION_MODE else 12.0,
+                        silence_stop_sec=0.45 if _DICTATION_MODE else 0.42,
                         sensitive=True,
                     )
                 # Real Sleep detection ONLY if listen_once wall time jumped > 28s beyond max possible listen time!
@@ -2424,7 +3223,8 @@ def main():
                 _, stripped = extract_wake_word(heard)
                 query = stripped if stripped else heard
 
-                play_chime(659, 659, 45, 45)
+                if not _DICTATION_MODE:
+                    play_chime(659, 659, 45, 45)
                 reply = _run_and_speak(query)
                 if reply and ("phát trực tiếp video" in reply.lower() or "phát radio trực tuyến" in reply.lower() or "đã mở tiktok" in reply.lower()):
                     log("[Đã mở video/nhạc -> về chế độ chờ Hey Mipu để không bị lẫn tiếng loa]")
@@ -2432,9 +3232,10 @@ def main():
                     always_chat_mode = False
                     continue
                 conv_last_activity = time.time()
-                # Crisp gentle ready-beep + brief speaker decay guard so whisper mic never catches its own chime
-                play_chime(587, 740, 55, 70)
-                time.sleep(0.22)
+                # Skip beep & delay if user interrupted Mipu via Barge-In or in fast Dictation Mode!
+                if not _BARGE_INTERRUPTED_FLAG[0] and not _DICTATION_MODE:
+                    play_chime(587, 740, 50, 65)
+                    time.sleep(0.14)
                 continue
 
             # STANDBY MODE: Soft-voice-ready mic waiting for "Hey Mipu" / "Mipu" OR direct commands

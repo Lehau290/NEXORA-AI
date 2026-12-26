@@ -680,4 +680,26 @@ class MipuAppLauncher(private val context: Context) {
         startIntentSmart(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")), "Gọi điện $clean")
         return "Dạ em đã mở bàn phím gọi tới số $clean cho chủ nhân rồi ạ!"
     }
+
+    /** Launch real Google Maps turn-by-turn navigation or GPS nearby search ("Chỉ đường tới...", "Tìm cây xăng gần tôi", "Dẫn đường về nhà")! */
+    fun openGoogleMapsNavigation(destination: String, lat: Double?, lon: Double?, nearbySearch: Boolean): Boolean {
+        val qEnc = URLEncoder.encode(destination.trim(), "UTF-8")
+        val uriStr = if (nearbySearch) {
+            if (lat != null && lon != null) "geo:$lat,$lon?q=$qEnc" else "geo:0,0?q=$qEnc"
+        } else {
+            "google.navigation:q=$qEnc&mode=d"
+        }
+        val mapIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uriStr)).apply {
+            setPackage("com.google.android.apps.maps")
+        }
+        val (okApp, _) = startIntentSmart(mapIntent, "Google Maps")
+        if (okApp) return true
+        val webUrl = if (nearbySearch && lat != null && lon != null) {
+            "https://www.google.com/maps/search/$qEnc/@$lat,$lon,15z"
+        } else {
+            "https://www.google.com/maps/dir/?api=1&destination=$qEnc"
+        }
+        val (okWeb, _) = startIntentSmart(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)), "Google Maps")
+        return okWeb
+    }
 }

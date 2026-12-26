@@ -35,6 +35,194 @@ _DEVICE_SYNC_TOKEN = "mipu_hau_29092006"
 _DEVICE_CMD_LOCK = threading.Lock()
 _DEVICE_CMD_QUEUE: "dict[str, list[dict]]" = {}
 _DEVICE_CMD_TTL_SEC = 75.0
+_HANDOFF_SCREENSHOT_LOCK = threading.Lock()
+_HANDOFF_SCREENSHOT: "dict[str, object]" = {"ts": 0.0, "req_id": "", "image_b64": ""}
+
+# 3-Way Persistent Sync (Phone <-> Tablet <-> PC) for Memories, Notes, Reminders, Expenses & Home Address
+_SYNC_STATE_LOCK = threading.Lock()
+_SYNC_STATE_CACHE: "dict | None" = None
+
+
+def _default_sync_state() -> dict:
+    return {
+        "memories": [],
+        "deleted_memories": [],
+        "notes": [],
+        "reminders": [],
+        "expenses": [],
+        "home_address": "",
+        "home_ts": 0.0,
+        "updated_at": 0.0,
+    }
+
+
+def _load_sync_state() -> dict:
+    global _SYNC_STATE_CACHE
+    if _SYNC_STATE_CACHE is not None:
+        return _SYNC_STATE_CACHE
+    state = _default_sync_state()
+    try:
+        from database import get_db
+        conn = get_db()
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS mipu_sync_kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at REAL NOT NULL)"
+        )
+        row = conn.execute("SELECT value_json FROM mipu_sync_kv WHERE key = 'main'").fetchone()
+        conn.commit()
+        if row and row[0]:
+            loaded = json.loads(row[0])
+            if isinstance(loaded, dict):
+                state.update(loaded)
+    except Exception:
+        pass
+    _SYNC_STATE_CACHE = state
+    return state
+
+
+def _save_sync_state(state: dict):
+    global _SYNC_STATE_CACHE
+    state["updated_at"] = time.time()
+    _SYNC_STATE_CACHE = state
+    try:
+        from database import get_db
+        conn = get_db()
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS mipu_sync_kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at REAL NOT NULL)"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO mipu_sync_kv (key, value_json, updated_at) VALUES ('main', ?, ?)",
+            (json.dumps(state, ensure_ascii=False), state["updated_at"]),
+        )
+        conn.commit()
+    except Exception:
+        pass
+
+
+def _merge_sync_payload(base: dict, incoming: dict) -> dict:
+    """Conflict-free 3-way merge across Realme C53, Xiaomi Redmi Pad 2 9.7 & Windows PC."""
+    now = time.time()
+    # 1. Deleted memory tombstones (case-insensitive)
+    del_set = set(str(x).strip().lower() for x in (base.get("deleted_memories") or []) if str(x).strip())
+    for x in (incoming.get("deleted_memories") or []):
+        s = str(x).strip().lower()
+        if s:
+            del_set.add(s)
+
+    # 2. Memories (dedupe by lowercase text, newest ts wins, respect tombstones unless newer re-add)
+    mem_map: dict[str, dict] = {}
+    for src in (base.get("memories") or [], incoming.get("memories") or []):
+        for item in src:
+            if isinstance(item, str):
+                txt, ts = item.strip(), now
+            elif isinstance(item, dict):
+                txt = str(item.get("text") or "").strip()
+                ts = float(item.get("ts") or 0)
+            else:
+                continue
+            if not txt:
+                continue
+            k = txt.lower()
+            if k in del_set and ts < now - 5.0:
+                continue
+            if k not in mem_map or ts > mem_map[k]["ts"]:
+                mem_map[k] = {"text": txt[:240], "ts": ts}
+    # If explicitly in incoming deleted_memories, remove immediately
+    inc_del = set(str(x).strip().lower() for x in (incoming.get("deleted_memories") or []) if str(x).strip())
+    for dk in inc_del:
+        for mk in list(mem_map.keys()):
+            if dk == mk or dk in mk:
+                mem_map.pop(mk, None)
+    memories = sorted(mem_map.values(), key=lambda x: x["ts"], reverse=True)[:60]
+
+    # 3. Quick Notes (dedupe by normalized text)
+    note_map: dict[str, dict] = {}
+    for src in (base.get("notes") or [], incoming.get("notes") or []):
+        for item in src:
+            if not isinstance(item, dict):
+                continue
+            txt = str(item.get("text") or "").strip()
+            if not txt:
+                continue
+            ts = float(item.get("ts") or 0)
+            k = txt.lower()[:120]
+            if k not in note_map or ts > note_map[k]["ts"]:
+                note_map[k] = {
+                    "id": str(item.get("id") or f"n_{int(ts)}"),
+                    "text": txt[:500],
+                    "date": str(item.get("date") or ""),
+                    "ts": ts,
+                }
+    notes = sorted(note_map.values(), key=lambda x: x["ts"], reverse=True)[:80]
+
+    # 4. Timed Reminders (dedupe by id or (hhmm+task), keep active/recent)
+    rem_map: dict[str, dict] = {}
+    for src in (base.get("reminders") or [], incoming.get("reminders") or []):
+        for item in src:
+            if not isinstance(item, dict):
+                continue
+            task = str(item.get("task") or "").strip()
+            trig = float(item.get("trigger_ts") or 0)
+            if not task or trig <= 0:
+                continue
+            if trig < now - 86400:
+                continue
+            rid = int(item.get("id") or (int(trig) % 10000000))
+            k = f"{int(trig // 60)}|{task.lower()[:60]}"
+            done = bool(item.get("done", False))
+            if k not in rem_map:
+                rem_map[k] = {
+                    "id": rid,
+                    "trigger_ts": trig,
+                    "hhmm": str(item.get("hhmm") or ""),
+                    "task": task[:200],
+                    "done": done,
+                }
+            else:
+                rem_map[k]["done"] = bool(rem_map[k]["done"] or done)
+    reminders = sorted(rem_map.values(), key=lambda x: x["trigger_ts"])[:40]
+
+    # 5. Expenses & Income (AI Expense Tracker — dedupe by id)
+    exp_map: dict[str, dict] = {}
+    for src in (base.get("expenses") or [], incoming.get("expenses") or []):
+        for item in src:
+            if not isinstance(item, dict):
+                continue
+            amt = int(item.get("amount") or 0)
+            if amt <= 0:
+                continue
+            ts = float(item.get("ts") or 0)
+            eid = str(item.get("id") or f"e_{int(ts)}_{amt}")
+            if eid not in exp_map:
+                exp_map[eid] = {
+                    "id": eid,
+                    "type": "income" if item.get("type") == "income" else "expense",
+                    "amount": amt,
+                    "note": str(item.get("note") or "")[:140],
+                    "date": str(item.get("date") or ""),
+                    "ts": ts,
+                }
+    expenses = sorted(exp_map.values(), key=lambda x: x["ts"], reverse=True)[:300]
+
+    # 6. Home Address (newest timestamp wins)
+    base_home = str(base.get("home_address") or "").strip()
+    base_hts = float(base.get("home_ts") or 0)
+    inc_home = str(incoming.get("home_address") or "").strip()
+    inc_hts = float(incoming.get("home_ts") or 0)
+    if inc_home and inc_hts >= base_hts:
+        home_address, home_ts = inc_home[:200], inc_hts or now
+    else:
+        home_address, home_ts = base_home[:200], base_hts
+
+    return {
+        "memories": memories,
+        "deleted_memories": list(del_set)[-80:],
+        "notes": notes,
+        "reminders": reminders,
+        "expenses": expenses,
+        "home_address": home_address,
+        "home_ts": home_ts,
+        "updated_at": now,
+    }
 
 
 def _cache_get(store: OrderedDict, key: str, ttl: float):
@@ -698,7 +886,7 @@ def push_cross_device_command():
         return jsonify({"success": False, "error": "Unauthorized device sync token."}), 403
 
     target = (data.get("target") or "pc").strip().lower()[:24]
-    command = (data.get("command") or "").strip()[:300]
+    command = (data.get("command") or "").strip()[:1200]
     source = (data.get("source") or "android").strip()[:24]
     if not command:
         return jsonify({"success": False, "error": "Thiếu nội dung lệnh."}), 400
@@ -729,6 +917,65 @@ def poll_cross_device_commands():
         fresh = [item for item in raw if (now - item["ts"]) <= _DEVICE_CMD_TTL_SEC]
 
     return jsonify({"success": True, "target": target, "commands": fresh})
+
+
+@siri_bp.route("/sync/state", methods=["GET"])
+def get_mipu_sync_state():
+    """Fetch unified 3-way synced state (Memories, Notes, Reminders, Expenses, Home Address)."""
+    token = (request.args.get("token") or "").strip()
+    if token != _DEVICE_SYNC_TOKEN:
+        return jsonify({"success": False, "error": "Unauthorized sync token."}), 403
+    with _SYNC_STATE_LOCK:
+        st = _load_sync_state()
+        return jsonify({"success": True, "state": st})
+
+
+@siri_bp.route("/sync/merge", methods=["POST"])
+def merge_mipu_sync_state():
+    """Merge & persist Memories, Notes, Reminders, Expenses & Home Address across Phone, Tablet & PC."""
+    data = request.get_json(silent=True) or {}
+    token = (data.get("token") or "").strip()
+    if token != _DEVICE_SYNC_TOKEN:
+        return jsonify({"success": False, "error": "Unauthorized sync token."}), 403
+    with _SYNC_STATE_LOCK:
+        cur = _load_sync_state()
+        merged = _merge_sync_payload(cur, data)
+        _save_sync_state(merged)
+        return jsonify({"success": True, "state": merged})
+
+
+@siri_bp.route("/handoff/screenshot", methods=["POST"])
+def upload_handoff_screenshot():
+    """PC Mipu uploads a fresh desktop JPEG screenshot for instant viewing on Phone/Tablet."""
+    data = request.get_json(silent=True) or {}
+    token = (data.get("token") or "").strip()
+    if token != _DEVICE_SYNC_TOKEN:
+        return jsonify({"success": False, "error": "Unauthorized token."}), 403
+    b64 = (data.get("image_b64") or "").strip()
+    if len(b64) < 200 or len(b64) > 3_000_000:
+        return jsonify({"success": False, "error": "Ảnh không hợp lệ."}), 400
+    now = time.time()
+    with _HANDOFF_SCREENSHOT_LOCK:
+        _HANDOFF_SCREENSHOT["ts"] = now
+        _HANDOFF_SCREENSHOT["req_id"] = str(data.get("req_id") or "")[:40]
+        _HANDOFF_SCREENSHOT["image_b64"] = b64
+    return jsonify({"success": True, "ts": now})
+
+
+@siri_bp.route("/handoff/screenshot", methods=["GET"])
+def fetch_handoff_screenshot():
+    """Phone/Tablet fetches the latest PC desktop screenshot if newer than after_ts."""
+    token = (request.args.get("token") or "").strip()
+    if token != _DEVICE_SYNC_TOKEN:
+        return jsonify({"success": False, "error": "Unauthorized token."}), 403
+    after_ts = float(request.args.get("after_ts") or 0)
+    now = time.time()
+    with _HANDOFF_SCREENSHOT_LOCK:
+        ts = float(_HANDOFF_SCREENSHOT.get("ts") or 0.0)
+        b64 = str(_HANDOFF_SCREENSHOT.get("image_b64") or "")
+        if b64 and ts > after_ts and (now - ts) <= 180.0:
+            return jsonify({"success": True, "ready": True, "ts": ts, "image_b64": b64})
+    return jsonify({"success": True, "ready": False, "ts": 0.0})
 
 
 @siri_bp.route("/mipu-chat", methods=["POST"])

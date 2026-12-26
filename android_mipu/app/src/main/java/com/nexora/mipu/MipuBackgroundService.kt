@@ -43,6 +43,8 @@ class MipuBackgroundService : Service() {
         const val ACTION_CANCEL_ALARM = "com.nexora.mipu.ACTION_CANCEL_ALARM"
         const val ACTION_INCOMING_MESSAGE = "com.nexora.mipu.ACTION_INCOMING_MESSAGE"
         const val ACTION_REMINDER_TRIGGER = "com.nexora.mipu.ACTION_REMINDER_TRIGGER"
+        const val ACTION_STOP_MEETING_SUMMARY = "com.nexora.mipu.ACTION_STOP_MEETING_SUMMARY"
+        const val ACTION_STOP_SLEEP_SOUND = "com.nexora.mipu.ACTION_STOP_SLEEP_SOUND"
         const val EXTRA_TEXT = "extra_text"
         const val PREFS_NAME = "mipu_prefs"
         const val KEY_AUTOSTART = "background_enabled"
@@ -69,6 +71,9 @@ class MipuBackgroundService : Service() {
     private lateinit var visionEngine: MipuVisionEngine
     private lateinit var deviceControl: MipuDeviceControl
     private lateinit var crossDeviceBridge: MipuCrossDeviceBridge
+    private lateinit var sleepSoundPlayer: MipuSleepSoundPlayer
+    private lateinit var meetingRecorder: MipuMeetingRecorder
+    private lateinit var voiceGames: MipuVoiceGames
     private lateinit var brain: MipuBrain
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -99,9 +104,19 @@ class MipuBackgroundService : Service() {
         visionEngine = MipuVisionEngine(this)
         deviceControl = MipuDeviceControl(this, appLauncher, voicePlayer)
         crossDeviceBridge = MipuCrossDeviceBridge(locationWeather, memoryStore)
+        sleepSoundPlayer = MipuSleepSoundPlayer()
+        meetingRecorder = MipuMeetingRecorder(audioEngine)
+        voiceGames = MipuVoiceGames()
+        voicePlayer.attachBargeInFactory { onCut -> audioEngine.startBargeInWatch(onCut) }
+        meetingRecorder.setOnVoiceStopRequested {
+            manualCommands.offer("__STOP_MEETING__")
+            audioEngine.requestStop()
+        }
+        MipuHttpClient.warmupAsync()
         brain = MipuBrain(
             this, appLauncher, voicePlayer, alarmManager, contactCaller,
-            locationWeather, memoryStore, visionEngine, deviceControl, crossDeviceBridge
+            locationWeather, memoryStore, visionEngine, deviceControl, crossDeviceBridge,
+            sleepSoundPlayer, meetingRecorder, voiceGames
         )
     }
 
@@ -220,6 +235,16 @@ class MipuBackgroundService : Service() {
                 audioEngine.requestStop()
                 if (!running) startForegroundAndLoop(skipStartupGreeting = true)
                 return START_STICKY
+            }
+            ACTION_STOP_MEETING_SUMMARY -> {
+                manualCommands.offer("__STOP_MEETING__")
+                audioEngine.requestStop()
+                return if (running) START_STICKY else START_NOT_STICKY
+            }
+            ACTION_STOP_SLEEP_SOUND -> {
+                sleepSoundPlayer.stopSilent()
+                MipuStateBus.log("🌙 Đã tắt âm thanh ru ngủ")
+                return if (running) START_STICKY else START_NOT_STICKY
             }
             else -> {
                 saveEnabledPref(true)
@@ -517,27 +542,23 @@ class MipuBackgroundService : Service() {
         }
         alarmManager.syncNextAlarmDisplay()
 
-        // Keep Render Cloud permanently warm (0s cold start!) & refresh live weather every 9 min!
+        // Keep Render Cloud permanently warm + 3-Way Sync (Phone <-> Tablet <-> PC) every 60s!
         Thread({
             var tick = 0
             while (running) {
                 try {
-                    locationWeather.refreshLocationAndWeather(forceLocation = (tick == 0), preferGpsOverPin = true)
-                    val conn = (java.net.URL("${MipuBrain.CLOUD_BASE_URL}/api/health").openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 6000
-                        readTimeout = 8000
-                    }
-                    conn.responseCode
-                    conn.disconnect()
-                    // Auto low-battery alert once when battery drops below 15% unplugged!
-                    val lowBatMsg = deviceControl.checkLowBatteryAlertOnce()
-                    if (lowBatMsg != null && !MipuStateBus.isAlarmActive) {
-                        manualCommands.offer("__ALERT_SPEAK__|$lowBatMsg")
-                        audioEngine.requestStop()
+                    memoryStore.syncWithCloudNow()
+                    if (tick % 9 == 0) {
+                        locationWeather.refreshLocationAndWeather(forceLocation = (tick == 0), preferGpsOverPin = true)
+                        val lowBatMsg = deviceControl.checkLowBatteryAlertOnce()
+                        if (lowBatMsg != null && !MipuStateBus.isAlarmActive) {
+                            manualCommands.offer("__ALERT_SPEAK__|$lowBatMsg")
+                            audioEngine.requestStop()
+                        }
                     }
                 } catch (_: Exception) {}
                 tick++
-                try { Thread.sleep(540_000L) } catch (_: InterruptedException) { break }
+                try { Thread.sleep(60_000L) } catch (_: InterruptedException) { break }
             }
         }, "MipuCloudKeepAlive").start()
 
@@ -596,6 +617,13 @@ class MipuBackgroundService : Service() {
                         "__TEST_MIC__" -> {
                             runMicAndSpeakerHardwareTest()
                             Thread.sleep(260)
+                            continue
+                        }
+                        "__STOP_MEETING__" -> {
+                            brain.stopMeetingAndSpeakSummary()
+                            MipuStateBus.inConversation = true
+                            convLastActivity = System.currentTimeMillis()
+                            Thread.sleep(100)
                             continue
                         }
                         "__WAKE_NOW__" -> {
@@ -660,6 +688,13 @@ class MipuBackgroundService : Service() {
                     }
                 }
 
+                // Do not compete with Lecture/Meeting Recorder's dedicated AudioRecord while recording!
+                if (meetingRecorder.isRecording()) {
+                    MipuStateBus.updateStatus("🔴 Đang ghi âm bài giảng / cuộc họp (nói \"Mipu dừng ghi âm\" để tóm tắt)...")
+                    Thread.sleep(600)
+                    continue
+                }
+
                 audioEngine.resetStop()
 
                 // PRIORITY 2: CONTINUOUS CONVERSATION MODE (3-minute window or Unlimited!)
@@ -676,14 +711,16 @@ class MipuBackgroundService : Service() {
                     }
 
                     MipuStateBus.updateStatus(
-                        if (MipuStateBus.alwaysChatMode) "♾️ Giao tiếp liên tục KHÔNG GIỚI HẠN..."
-                        else "💬 Đang lắng nghe liên tục (nói nhỏ vẫn nghe)..."
+                        if (MipuStateBus.activeModeText.isNotEmpty()) "${MipuStateBus.activeModeText} — đang nghe..."
+                        else if (MipuStateBus.alwaysChatMode) "♾️ Giao tiếp liên tục KHÔNG GIỚI HẠN..."
+                        else "💬 Đang lắng nghe liên tục (Turbo 50ms • Barge-In BẬT)..."
                     )
                     val alts = audioEngine.listenOnce(
                         waitTimeoutSec = 10.0f,
                         maxPhraseSec = 12.0f,
-                        silenceStopSec = 0.55f,
-                        isStandby = false
+                        silenceStopSec = 0.42f,
+                        isStandby = false,
+                        bilingual = brain.isBilingualModeActive()
                     )
                     if (alarmEvents.isNotEmpty() || alts.isEmpty()) continue
                     val heard = alts[0]
@@ -734,7 +771,8 @@ class MipuBackgroundService : Service() {
                         updateNotif("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
                     } else {
                         convLastActivity = System.currentTimeMillis()
-                        Thread.sleep(120)
+                        // If user interrupted Mipu via Barge-In, listen IMMEDIATELY with 0ms delay!
+                        if (!voicePlayer.wasInterruptedByBargeIn) Thread.sleep(70)
                     }
                     continue
                 }
@@ -837,6 +875,7 @@ class MipuBackgroundService : Service() {
         MipuStateBus.isRunning = false
         MipuStateBus.isAlarmActive = false
         alarmManager.stopRingingOnly()
+        sleepSoundPlayer.stopSilent()
         locationWeather.stopContinuousTracking()
         audioEngine.shutdown()
         voicePlayer.shutdown()
