@@ -65,8 +65,8 @@ class MipuVoicePlayer(private val context: Context) {
                     val tts = androidTts ?: return@TextToSpeech
                     val vi = Locale("vi", "VN")
                     tts.language = vi
-                    tts.setPitch(1.06f)
-                    tts.setSpeechRate(1.02f)
+                    tts.setPitch(1.04f)
+                    tts.setSpeechRate(1.00f)
                     try {
                         val voices = tts.voices
                         val femaleVi = voices?.firstOrNull { v ->
@@ -122,7 +122,14 @@ class MipuVoicePlayer(private val context: Context) {
     fun cleanForSpeech(raw: String): String {
         return raw
             .replace(Regex("```[\\s\\S]*?```"), " ")
-            .replace(Regex("[#*_~>`|\\[\\]]"), " ")
+            .replace(Regex("(\\d+)\\.(\\d+)\\s*°\\s*[Cc]\\b"), "$1 phẩy $2 độ")
+            .replace(Regex("(\\d+)\\s*°\\s*[Cc]\\b"), "$1 độ")
+            .replace("°C", " độ")
+            .replace("°", " độ")
+            .replace("%", " phần trăm")
+            .replace(Regex("\\bkm/h\\b", RegexOption.IGNORE_CASE), " ki lô mét giờ")
+            .replace(Regex("\\bTP\\.?\\s*HCM\\b", RegexOption.IGNORE_CASE), "thành phố Hồ Chí Minh")
+            .replace(Regex("[#*_~>`|\\[\\]•📍⛅🌤️☀️🌧️⛈️🌫️🌦️🎙️📞⏰🌸💬♾️]"), " ")
             .replace(Regex("https?://\\S+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -250,8 +257,8 @@ class MipuVoicePlayer(private val context: Context) {
             mp.start()
             if (applyCutePitch) {
                 try {
-                    // Subtle warm natural female cadence (zero chipmunk distortion!)
-                    mp.playbackParams = PlaybackParams().setPitch(1.03f).setSpeed(1.02f)
+                    // Pure natural warm female voice (1.00x smooth flow, zero artificial distortion!)
+                    mp.playbackParams = PlaybackParams().setPitch(1.02f).setSpeed(1.00f)
                 } catch (_: Exception) {}
             }
             latch.await(25, TimeUnit.SECONDS)
@@ -266,15 +273,15 @@ class MipuVoicePlayer(private val context: Context) {
         return succeeded
     }
 
-    fun playMp3Blocking(file: File): Boolean {
+    fun playMp3Blocking(file: File, manageFocus: Boolean = true): Boolean {
         if (cancelled || !file.exists()) return false
-        preparePhoneSpeaker(ensureMinVolume = true)
-        val focusReq = requestFocus()
+        if (manageFocus) preparePhoneSpeaker(ensureMinVolume = true)
+        val focusReq = if (manageFocus) requestFocus() else null
         val ok = try {
-            // Try cute pitch first; if chipset rejects PlaybackParams, immediately replay cleanly at normal speed!
+            // Try warm pitch first; if chipset rejects PlaybackParams, immediately replay cleanly at normal speed!
             playMp3Once(file, applyCutePitch = true) || (!cancelled && playMp3Once(file, applyCutePitch = false))
         } finally {
-            abandonFocus(focusReq)
+            if (manageFocus) abandonFocus(focusReq)
             if (file.name.startsWith("tmp_")) {
                 try { file.delete() } catch (_: Exception) {}
             }
@@ -355,7 +362,7 @@ class MipuVoicePlayer(private val context: Context) {
         cancelled = false
         val clean = cleanForSpeech(text)
         if (clean.isEmpty()) return
-        val sentences = splitSentences(clean.take(600), 155)
+        val sentences = splitSentences(clean.take(650), 192)
         if (sentences.size == 1) {
             val f = fetchTtsFile(sentences[0])
             if (f != null && !cancelled && playMp3Blocking(f)) return
@@ -367,8 +374,9 @@ class MipuVoicePlayer(private val context: Context) {
         stream.finish()
     }
 
+    /** Split ONLY on complete sentence endings (. ! ? \n) — never chop mid-comma! */
     private fun splitSentences(text: String, maxLen: Int): List<String> {
-        val parts = text.split(Regex("(?<=[.!?;,\\n])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        val parts = text.split(Regex("(?<=[.!?\\n])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
         val chunks = ArrayList<String>()
         var buf = ""
         for (p in parts) {
@@ -376,7 +384,17 @@ class MipuVoicePlayer(private val context: Context) {
                 buf = if (buf.isEmpty()) p else "$buf $p"
             } else {
                 if (buf.isNotEmpty()) chunks.add(buf)
-                buf = p.take(maxLen)
+                if (p.length <= maxLen) {
+                    buf = p
+                } else {
+                    var rem = p
+                    while (rem.length > maxLen) {
+                        val cut = rem.lastIndexOf(' ', maxLen).let { if (it < 45) maxLen else it }
+                        chunks.add(rem.substring(0, cut).trim())
+                        rem = rem.substring(cut).trimStart()
+                    }
+                    buf = rem
+                }
             }
         }
         if (buf.isNotEmpty()) chunks.add(buf)
@@ -391,18 +409,27 @@ class MipuVoicePlayer(private val context: Context) {
         init {
             cancelled = false
             worker = Thread {
-                while (!cancelled) {
-                    val item = try { queue.take() } catch (_: InterruptedException) { break }
-                    if (item === sentinel || item == null) break
-                    try {
-                        val f = item.second.get(9, TimeUnit.SECONDS)
-                        val played = f != null && !cancelled && playMp3Blocking(f)
-                        if (!played && !cancelled) {
-                            speakNativeAndroidTtsBlocking(item.first)
+                var focusReq: AudioFocusRequest? = null
+                try {
+                    while (!cancelled) {
+                        val item = try { queue.take() } catch (_: InterruptedException) { break }
+                        if (item === sentinel || item == null) break
+                        if (focusReq == null) {
+                            preparePhoneSpeaker(ensureMinVolume = true)
+                            focusReq = requestFocus()
                         }
-                    } catch (_: Exception) {
-                        if (!cancelled) speakNativeAndroidTtsBlocking(item.first)
+                        try {
+                            val f = item.second.get(9, TimeUnit.SECONDS)
+                            val played = f != null && !cancelled && playMp3Blocking(f, manageFocus = false)
+                            if (!played && !cancelled) {
+                                speakNativeAndroidTtsBlocking(item.first)
+                            }
+                        } catch (_: Exception) {
+                            if (!cancelled) speakNativeAndroidTtsBlocking(item.first)
+                        }
                     }
+                } finally {
+                    if (focusReq != null) abandonFocus(focusReq)
                 }
             }.apply { start() }
         }

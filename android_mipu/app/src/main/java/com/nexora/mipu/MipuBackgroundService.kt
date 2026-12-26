@@ -436,12 +436,17 @@ class MipuBackgroundService : Service() {
     private fun startForegroundAndLoop(skipStartupGreeting: Boolean) {
         val notif = buildNotification("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIF_ID,
-                notif,
+            val fgsTypes = if (locationWeather.hasLocationPermission()) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
+            }
+            try {
+                ServiceCompat.startForeground(this, NOTIF_ID, notif, fgsTypes)
+            } catch (_: Throwable) {
+                // Safe fallback if Android 14+ rejects location FGS before background permission is granted
+                ServiceCompat.startForeground(this, NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            }
         } else {
             startForeground(NOTIF_ID, notif)
         }
@@ -466,17 +471,21 @@ class MipuBackgroundService : Service() {
         voicePlayer.preloadCommonPhrasesAsync()
         Thread { appLauncher.refreshAppIndex(true) }.start()
         Thread { contactCaller.loadContacts(true) }.start()
-        locationWeather.startPassiveUpdates()
+        locationWeather.startContinuousTracking { loc, wx ->
+            val wxBit = if (wx != null) " • ${wx.tempDisplay}°C ${wx.descriptionVi}" else ""
+            MipuStateBus.log("📍 Tự cập nhật vị trí mới: ${loc.displayAddress}$wxBit")
+            if (!MipuStateBus.inConversation) {
+                updateNotif("📍 ${loc.shortCity}$wxBit — gọi \"Hey Mipu\" để trò chuyện")
+            }
+        }
         alarmManager.syncNextAlarmDisplay()
 
-        // Keep Render Cloud permanently warm (0s cold start!) & auto-refresh live GPS location + weather every 20 min!
+        // Keep Render Cloud permanently warm (0s cold start!) & refresh live weather every 9 min!
         Thread({
             var tick = 0
             while (running) {
                 try {
-                    if (tick % 2 == 0) {
-                        locationWeather.refreshLocationAndWeather(forceLocation = (tick == 0))
-                    }
+                    locationWeather.refreshLocationAndWeather(forceLocation = (tick == 0), preferGpsOverPin = true)
                     val conn = (java.net.URL("${MipuBrain.CLOUD_BASE_URL}/api/health").openConnection() as java.net.HttpURLConnection).apply {
                         connectTimeout = 6000
                         readTimeout = 8000
@@ -634,8 +643,7 @@ class MipuBackgroundService : Service() {
 
                     val (_, stripped) = brain.extractWakeWord(heard)
                     val query = stripped.ifEmpty { heard }
-                    MipuStateBus.updateStatus("Mipu đang suy nghĩ & trả lời...")
-                    voicePlayer.playChime(659.0, 659.0, 45)
+                    MipuStateBus.updateStatus("Mipu đang trả lời...")
                     val (_, pauseAfter) = brain.handleAndSpeak(query)
                     if (pauseAfter) {
                         MipuStateBus.inConversation = false
@@ -643,8 +651,7 @@ class MipuBackgroundService : Service() {
                         updateNotif("Đang chờ gọi \"Hey Mipu\" hoặc \"Mipu ơi\"...")
                     } else {
                         convLastActivity = System.currentTimeMillis()
-                        voicePlayer.playChime(587.0, 740.0, 55)
-                        Thread.sleep(260)
+                        Thread.sleep(120)
                     }
                     continue
                 }
@@ -747,7 +754,7 @@ class MipuBackgroundService : Service() {
         MipuStateBus.isRunning = false
         MipuStateBus.isAlarmActive = false
         alarmManager.stopRingingOnly()
-        locationWeather.stopPassiveUpdates()
+        locationWeather.stopContinuousTracking()
         audioEngine.shutdown()
         voicePlayer.shutdown()
         workerThread?.interrupt()

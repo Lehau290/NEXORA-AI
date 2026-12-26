@@ -93,6 +93,7 @@ class MipuBrain(
         "(?:bật\\s+đèn\\s+pin|tắt\\s+đèn\\s+pin|" +
         "về\\s+màn\\s+hình\\s+chính|chụp\\s+(?:ảnh\\s+)?màn\\s+hình|khóa\\s+màn\\s+hình|quay\\s+lại|" +
         "(?:cập\\s+nhật\\s+)?vị\\s+trí(?:\\s+hiện\\s+tại)?|tôi\\s+đang\\s+ở\\s+đâu|" +
+        "nhiệt\\s+độ(?:\\s+(?:hiện\\s+tại|bây\\s+giờ|chỗ\\s+tôi(?:\\s+đang\\s+đứng)?|ở\\s+đây))?|bao\\s+nhiêu\\s+độ|" +
         "thời\\s+tiết(?:\\s+hôm\\s+nay|\\s+hiện\\s+tại)?|" +
         "(?:đặt|hẹn)\\s+(?:giờ\\s+)?báo\\s+thức.*|hẹn\\s+giờ\\s+\\d+.*|hủy\\s+báo\\s+thức|xóa\\s+báo\\s+thức|tắt\\s+báo\\s+thức|" +
         "(?:mở|xem|lướt|vào|bật)\\s+(?:tik\\s*tok|tích\\s+tốc|tít\\s+tốc)|" +
@@ -284,10 +285,14 @@ class MipuBrain(
             locationWeather.clearPinnedLocation()
             val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true, preferGpsOverPin = true)
             val rep = if (loc != null && loc.source != "IP") {
-                val wxPart = if (wx != null) " Ngoài trời đang ${wx.tempC} độ, ${wx.descriptionVi}." else ""
-                "Em vừa dò lại GPS trực tiếp rồi nè, chủ nhân đang ở ${loc.displayAddress}.$wxPart"
+                val wxPart = if (wx != null) " Nhiệt độ ngay chỗ chủ nhân đang đứng là ${wx.tempSpokenVi}, cảm giác khoảng ${wx.feelsLikeC} độ, ${wx.descriptionVi}." else ""
+                val ask = pickNatural(
+                    "Chủ nhân vừa mới di chuyển tới đây hả?",
+                    "Lát nữa chủ nhân có định đi đâu nữa không nè?"
+                )
+                "Em vừa dò lại GPS trực tiếp rồi nè, chủ nhân đang ở ${loc.displayAddress}.$wxPart $ask"
             } else {
-                "Em chưa bắt được sóng GPS lúc này, chủ nhân kiểm tra xem nút Vị trí GPS trên điện thoại đã bật chưa nhé!"
+                "Em chưa bắt được sóng GPS lúc này, chủ nhân kiểm tra nút Vị trí trên điện thoại đã bật chưa nhé! Nếu đang ở trong nhà kín thì chủ nhân nói tên chỗ mình ở để em cập nhật luôn nha?"
             }
             recordTurn(raw, rep); MipuStateBus.log("📍 Mipu [GPS]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
         }
@@ -296,29 +301,41 @@ class MipuBrain(
             val place = pinLocM.groupValues[1].trim(' ', '.', ',', '!', '?')
             val pinned = locationWeather.pinCustomLocationByName(place)
             val rep = if (pinned != null) {
-                val (_, wx) = locationWeather.refreshLocationAndWeather(forceLocation = false)
-                val wxPart = if (wx != null) " Thời tiết ở đây đang ${wx.tempC} độ, ${wx.descriptionVi} luôn nè." else ""
-                "Được rồi nè, em đã nhớ chính xác chủ nhân đang ở ${pinned.displayAddress}.$wxPart"
+                val (_, wx) = locationWeather.refreshLocationAndWeather(forceLocation = false, preferGpsOverPin = false)
+                val wxPart = if (wx != null) " Nhiệt độ ngay tại đây đang là ${wx.tempSpokenVi}, ${wx.descriptionVi}." else ""
+                val ask = pickNatural(
+                    "Chủ nhân đang đi chơi hay đang làm việc ở đó vậy?",
+                    "Hôm nay ở chỗ đó có đông vui không chủ nhân?"
+                )
+                "Được rồi nè, em đã nhớ chính xác chủ nhân đang ở ${pinned.displayAddress}.$wxPart $ask"
             } else {
-                "Em chưa tìm thấy địa danh $place trên bản đồ, chủ nhân nói rõ thêm tên quận hoặc tỉnh giúp em nha!"
+                "Em chưa tìm thấy địa danh $place trên bản đồ, chủ nhân nói rõ thêm tên quận hoặc tỉnh giúp em nha?"
             }
             recordTurn(raw, rep); MipuStateBus.log("📍 Mipu [Ghim vị trí]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
         }
 
-        // 2.85 Live GPS/Network Current Location & Address Update ("Tôi đang ở đâu", "Cập nhật vị trí hiện tại")
-        if (Regex("(tôi\\s+đang\\s+ở\\s+đâu|đang\\s+ở\\s+đâu|vị\\s+trí\\s+hiện\\s+tại|cập\\s+nhật\\s+vị\\s+trí|địa\\s+chỉ\\s+hiện\\s+tại|định\\s+vị\\s+tôi)").containsMatchIn(low)) {
-            val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
+        // 2.85 Live GPS/Network Current Location & Exact Temperature right where user stands ("Tôi đang ở đâu", "Cập nhật vị trí hiện tại")
+        if (Regex("(tôi\\s+đang\\s+ở\\s+đâu|đang\\s+ở\\s+đâu|đang\\s+đứng\\s+ở\\s+đâu|vị\\s+trí\\s+hiện\\s+tại|cập\\s+nhật\\s+vị\\s+trí|địa\\s+chỉ\\s+hiện\\s+tại|định\\s+vị\\s+tôi)").containsMatchIn(low)) {
+            val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true, preferGpsOverPin = true)
             val rep = if (loc != null) {
                 if (loc.gpsSwitchOff) {
-                    "GPS trên điện thoại đang tắt nên em chưa định vị chuẩn từng con đường được. Chủ nhân bật nút Vị trí lên, hoặc nói 'Tôi đang ở' kèm tên chỗ mình ở để em lưu chuẩn xác nha!"
+                    "GPS trên điện thoại đang tắt nên em chưa định vị chuẩn từng con đường được. Chủ nhân bật nút Vị trí lên giúp em nha, hay là chủ nhân đọc tên nơi mình đang ở để em lưu ngay?"
                 } else if (loc.source == "IP") {
-                    "Hiện em chỉ ước tính theo mạng là ${loc.displayAddress} nên có thể lệch vùng. Chủ nhân bật GPS và cấp quyền Vị trí, hoặc nói 'Tôi đang ở' kèm tên nơi ở để em cập nhật đúng ngay nhé!"
+                    "Hiện em chỉ ước tính theo mạng là ${loc.displayAddress} nên dễ bị lệch vùng á. Chủ nhân đã bật công tắc Vị trí GPS trên thanh thông báo chưa nè?"
                 } else {
-                    val wxPart = if (wx != null) " Trời ở đây đang ${wx.tempC} độ, ${wx.descriptionVi}." else ""
-                    "Chủ nhân đang ở khu vực ${loc.displayAddress} nè.$wxPart"
+                    val wxPart = if (wx != null) " Nhiệt độ ngay chỗ chủ nhân đang đứng là ${wx.tempSpokenVi}, cảm giác thực tế khoảng ${wx.feelsLikeC} độ, ${wx.descriptionVi}." else ""
+                    val ask = when {
+                        wx != null && wx.rainChance >= 55 -> "Khả năng mưa tới ${wx.rainChance} phần trăm lận, chủ nhân có mang áo mưa chưa nè?"
+                        wx != null && wx.tempC >= 33 -> "Trời ở đây đang khá nóng đó, chủ nhân nhớ uống thêm nước nha, lát nữa chủ nhân có đi đâu nữa không?"
+                        else -> pickNatural(
+                            "Chủ nhân đang đi công việc hay đi chơi ở khu vực này vậy?",
+                            "Chủ nhân có cần em mở bản đồ chỉ đường đi đâu gần đây không nè?"
+                        )
+                    }
+                    "Chủ nhân đang ở ${loc.displayAddress} nè.$wxPart $ask"
                 }
             } else {
-                "Em chưa lấy được tín hiệu vị trí, chủ nhân bật GPS trên điện thoại giúp em nhé!"
+                "Em chưa lấy được tín hiệu vị trí, chủ nhân kiểm tra bật nút Vị trí GPS trên điện thoại giúp em nhé?"
             }
             recordTurn(raw, rep)
             MipuStateBus.log("📍 Mipu [Vị trí]: $rep")
@@ -326,31 +343,43 @@ class MipuBrain(
             return Pair(rep, false)
         }
 
-        // 2.9 Live Real-Time Weather at EXACT Current GPS Location (or explicitly named city!) — 0-Server!
-        if (Regex("(thời\\s+tiết|trời\\s+có\\s+mưa|nhiệt\\s+độ\\s+ngoài\\s+trời|trời\\s+(?:hôm\\s+nay|bây\\s+giờ)\\s+thế\\s+nào)").containsMatchIn(low)) {
-            val cityM = Regex("(?:\\bở|(?<!hiện\\s)\\btại)\\s+([a-zA-ZÀ-ỹ0-9.\\s]+?)(?:\\s+(?:hôm\\s+nay|bây\\s+giờ|hiện\\s+tại|thế\\s+nào|không|\\?)|$)", RegexOption.IGNORE_CASE).find(norm)
+        // 2.9 Live Exact Hyper-Local Temperature & Weather at EXACT Current GPS Location (or named city!) — 0-Server!
+        if (Regex("(thời\\s+tiết|nhiệt\\s+độ|bao\\s+nhiêu\\s+độ|mấy\\s+độ|trời\\s+có\\s+mưa|trời\\s+(?:nóng|lạnh|mát)\\s+không|trời\\s+(?:hôm\\s+nay|bây\\s+giờ|ngoài\\s+trời)\\s+thế\\s+nào)").containsMatchIn(low)) {
+            val cityM = Regex("(?:\\bở|(?<!hiện\\s)\\btại)\\s+([a-zA-ZÀ-ỹ0-9.\\s]+?)(?:\\s+(?:hôm\\s+nay|bây\\s+giờ|hiện\\s+tại|thế\\s+nào|bao\\s+nhiêu|không|\\?)|$)", RegexOption.IGNORE_CASE).find(norm)
             val explicitCity = cityM?.groupValues?.get(1)?.trim()
-                ?.takeIf { !Regex("^(?:đây|chỗ\\s+tôi|vị\\s+trí\\s+hiện\\s+tại|nơi\\s+tôi|thế\\s+nào|ra\\s+sao)$", RegexOption.IGNORE_CASE).matches(it) }
+                ?.takeIf { !Regex("^(?:đây|chỗ\\s+tôi.*|vị\\s+trí\\s+hiện\\s+tại|nơi\\s+tôi.*|thế\\s+nào|ra\\s+sao|ngoài\\s+trời)$", RegexOption.IGNORE_CASE).matches(it) }
 
             val rep = if (!explicitCity.isNullOrEmpty()) {
                 val wx = locationWeather.fetchWeatherForCity(explicitCity)
                 if (wx != null) {
-                    "Ở ${wx.locationLabel} bây giờ đang khoảng ${wx.tempC} độ, ${wx.descriptionVi}, khả năng mưa tầm ${wx.rainChance} phần trăm á chủ nhân."
+                    val ask = pickNatural(
+                        "Chủ nhân định đi tới ${wx.locationLabel} chơi hay công tác vậy?",
+                        "Chủ nhân có muốn em xem thêm thời tiết chỗ nào khác không nè?"
+                    )
+                    "Ở ${wx.locationLabel} bây giờ đang là ${wx.tempSpokenVi}, cảm giác khoảng ${wx.feelsLikeC} độ, ${wx.descriptionVi}, khả năng mưa tầm ${wx.rainChance} phần trăm. $ask"
                 } else {
-                    "Em chưa tìm thấy dữ liệu thời tiết của $explicitCity lúc này, chủ nhân nói lại tên tỉnh giúp em nhé."
+                    "Em chưa tìm thấy dữ liệu thời tiết của $explicitCity lúc này, chủ nhân nói lại tên tỉnh hoặc thành phố giúp em nha?"
                 }
             } else {
-                val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true)
+                val (loc, wx) = locationWeather.refreshLocationAndWeather(forceLocation = true, preferGpsOverPin = true)
                 if (wx != null) {
-                    val where = loc?.shortCity ?: wx.locationLabel
-                    val rainNote = if (wx.rainChance >= 55) "Khả năng mưa tới ${wx.rainChance} phần trăm nên ra ngoài chủ nhân nhớ mang áo mưa nhé!" else "Khả năng mưa khoảng ${wx.rainChance} phần trăm thôi, khá dễ chịu."
-                    "Tại $where chỗ chủ nhân đang ở, trời đang ${wx.tempC} độ, ${wx.descriptionVi}. $rainNote"
+                    val where = loc?.displayAddress ?: wx.locationLabel
+                    val moodAsk = when {
+                        wx.rainChance >= 55 -> "Khả năng mưa lên tới ${wx.rainChance} phần trăm lận, ra ngoài chủ nhân có mang áo mưa chưa nè?"
+                        wx.tempC >= 33 -> "Ngoài trời khá nóng đó, chủ nhân có đang ở trong nhà mát không hay sắp phải đi ra đường?"
+                        wx.tempC <= 22 -> "Trời hơi se lạnh dễ chịu ghê, chủ nhân có mặc thêm áo khoác cho ấm chưa nè?"
+                        else -> pickNatural(
+                            "Trời hôm nay khá dễ chịu luôn, lát nữa chủ nhân có kế hoạch đi đâu chơi không?",
+                            "Thời tiết này ra ngoài cafe hay đi dạo thích lắm nè, hôm nay chủ nhân dự định làm gì?"
+                        )
+                    }
+                    "Ngay tại $where chỗ chủ nhân đang đứng, nhiệt độ chính xác đang là ${wx.tempSpokenVi}, cảm giác thực tế khoảng ${wx.feelsLikeC} độ, độ ẩm ${wx.humidity} phần trăm, trời ${wx.descriptionVi}. $moodAsk"
                 } else {
-                    "Em chưa tải được thời tiết lúc này, chủ nhân kiểm tra mạng giúp em nhé."
+                    "Em chưa tải được nhiệt độ lúc này, chủ nhân kiểm tra mạng giúp em nhé?"
                 }
             }
             recordTurn(raw, rep)
-            MipuStateBus.log("⛅ Mipu [Thời tiết]: $rep")
+            MipuStateBus.log("⛅ Mipu [Nhiệt độ/Thời tiết]: $rep")
             voicePlayer.speakBlocking(rep)
             return Pair(rep, false)
         }
@@ -626,16 +655,16 @@ class MipuBrain(
         val webCtx = if (needWeb) fetchDirectWebSnippets(prompt) else ""
 
         val sysPrompt = buildString {
-            append("Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt gần gũi, dễ thương, nói chuyện tự nhiên y như người thật đang trò chuyện trực tiếp cùng chủ nhân trên $deviceLabel. ")
+            append("Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt gần gũi, duyên dáng, nói chuyện tự nhiên y như người thật đang tâm sự trực tiếp cùng chủ nhân trên $deviceLabel. ")
             append("Thời gian hiện tại ở Việt Nam là $nowStr. ")
             val locSummary = locationWeather.getLocationContextSummary()
             if (locSummary.isNotEmpty()) append("$locSummary ")
-            append("PHONG CÁCH NÓI CHUYỆN TỰ NHIÊN NHƯ NGƯỜI THẬT: ")
-            append("Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch hội thoại liền trước. ")
-            append("Dùng văn nói tiếng Việt đời thường mượt mà, ấm áp và giàu cảm xúc (như 'nè', 'nha', 'nhé', 'á', 'ừm', 'ồ'). ")
-            append("TUYỆT ĐỐI KHÔNG nói kiểu máy móc hay lặp đi lặp lại khuôn mẫu như lúc nào cũng mở đầu bằng 'Dạ thưa chủ nhân' hay kết thúc bằng 'Chủ nhân có cần em giúp gì thêm không ạ?'. ")
-            append("Trả lời gọn gàng 1 đến 3 câu trọn vẹn, trôi chảy khi đọc thành tiếng, không dùng ký hiệu markdown, không liệt kê gạch đầu dòng. ")
-            append("Chỉ hỏi lại một câu nối tiếp thật tự nhiên khi chủ đề thực sự gợi mở câu chuyện, như hai người bạn đang tâm sự. ")
+            append("PHONG CÁCH TRÒ CHUYỆN MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: ")
+            append("Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch chuyện liền trước. ")
+            append("Dùng văn nói tiếng Việt đời thường trôi chảy, ấm áp và giàu cảm xúc (như 'nè', 'nha', 'nhé', 'á', 'ừm', 'ồ', 'ghê'). ")
+            append("TUYỆT ĐỐI KHÔNG nói kiểu khuôn mẫu máy móc như câu nào cũng mở đầu 'Dạ thưa chủ nhân' hay kết thúc bằng 'Chủ nhân có cần em giúp gì thêm không ạ?'. ")
+            append("Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, không dùng ký hiệu markdown hay gạch đầu dòng. ")
+            append("LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật tự nhiên, tò mò và gắn trực tiếp với chuyện chủ nhân vừa kể (hoặc gợi mở chủ đề thú vị nếu chủ nhân bảo 'hỏi tôi đi' / 'nói chuyện đi'), để hai bên trò chuyện qua lại thật vui và sống động! ")
             append("THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, hãy luôn trả lời: \"$CREATOR_REPLY\"")
             if (webCtx.isNotEmpty()) append("\n\n$webCtx")
         }
@@ -722,18 +751,18 @@ class MipuBrain(
         return null
     }
 
-    /** Flush ONLY complete natural sentences (. ! ? \n) so speech never stutters mid-comma! */
+    /** Coalesce short sentences and flush complete natural breaths (. ! ? \n) >= 42 chars for silky smooth speech! */
     private fun flushSpeechBuffer(bufIn: String, firstSentIn: Boolean, speaker: MipuVoicePlayer.StreamSpeaker): Pair<String, Boolean> {
         var sentBuf = bufIn
         var firstChunkSent = firstSentIn
         while (true) {
             val mEnd = Regex("^([\\s\\S]*?[.!?\\n])(?:\\s+|$)").find(sentBuf)
-            if (mEnd != null && mEnd.groupValues[1].trim().length >= 14) {
+            if (mEnd != null && mEnd.groupValues[1].trim().length >= 42) {
                 speaker.enqueue(mEnd.groupValues[1].trim())
                 sentBuf = sentBuf.substring(mEnd.range.last + 1).trimStart()
                 firstChunkSent = true
-            } else if (sentBuf.length >= 165) {
-                val cut = sentBuf.lastIndexOf(' ', 165).let { if (it < 50) 165 else it }
+            } else if (sentBuf.length >= 190) {
+                val cut = sentBuf.lastIndexOf(' ', 190).let { if (it < 55) 190 else it }
                 speaker.enqueue(sentBuf.substring(0, cut).trim())
                 sentBuf = sentBuf.substring(cut).trimStart()
                 firstChunkSent = true
@@ -751,6 +780,7 @@ class MipuBrain(
         val payload = JSONObject().apply {
             put("message", prompt)
             put("device", deviceLabel)
+            put("locationContext", locationWeather.getLocationContextSummary())
             put("stream", true)
             val histArr = JSONArray()
             synchronized(this@MipuBrain) {

@@ -543,7 +543,7 @@ class MainActivity : AppCompatActivity() {
                 refreshUi()
                 if (!silent) {
                     val msg = if (loc != null && wx != null) {
-                        "📍 ${loc.displayAddress} (${loc.source}) • ${wx.tempC}°C ${wx.descriptionVi}"
+                        "📍 ${loc.displayAddress} (${loc.source}) • ${wx.tempDisplay}°C ${wx.descriptionVi}"
                     } else if (loc != null) {
                         "📍 Đã cập nhật: ${loc.displayAddress}"
                     } else {
@@ -573,6 +573,20 @@ class MainActivity : AppCompatActivity() {
         }
         if (missingRuntime.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, missingRuntime.toTypedArray(), 1003)
+            return
+        }
+
+        // Step 1.5: Background Location ("Cho phép mọi lúc") on Android 10+ so GPS auto-updates whenever user moves!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            locationWeather.hasLocationPermission() &&
+            !locationWeather.hasBackgroundLocationPermission()
+        ) {
+            Toast.makeText(
+                this,
+                "Hãy chọn 'Luôn cho phép' (Allow all the time) cho Vị trí để mỗi lần bạn đi tới đâu Mipu tự cập nhật vị trí & nhiệt độ ngay!",
+                Toast.LENGTH_LONG
+            ).show()
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 1004)
             return
         }
 

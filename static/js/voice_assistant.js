@@ -164,10 +164,10 @@ const VoiceAssistant = {
           audio.preservesPitch = false;
           audio.mozPreservesPitch = false;
           audio.webkitPreservesPitch = false;
-          audio.playbackRate = 1.04;
+          audio.playbackRate = 1.01;
         } else {
           audio.preservesPitch = true;
-          audio.playbackRate = 1.03;
+          audio.playbackRate = 1.01;
         }
         this.currentAudio = audio;
         await new Promise((resolve) => {
@@ -1021,10 +1021,10 @@ const VoiceAssistant = {
               audio.preservesPitch = false;
               audio.mozPreservesPitch = false;
               audio.webkitPreservesPitch = false;
-              audio.playbackRate = 1.04;
+              audio.playbackRate = 1.01;
             } else {
               audio.preservesPitch = true;
-              audio.playbackRate = 1.03;
+              audio.playbackRate = 1.01;
             }
             this.currentAudio = audio;
             await new Promise((resolve) => {
@@ -1253,10 +1253,10 @@ const VoiceAssistant = {
             audio.preservesPitch = false;
             audio.mozPreservesPitch = false;
             audio.webkitPreservesPitch = false;
-            audio.playbackRate = 1.04;
+            audio.playbackRate = 1.01;
           } else {
             audio.preservesPitch = true;
-            audio.playbackRate = 1.03;
+            audio.playbackRate = 1.01;
           }
           this.currentAudio = audio;
 

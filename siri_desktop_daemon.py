@@ -145,13 +145,13 @@ def _mci(cmd: str) -> str:
     return buf.value
 
 
-def play_mp3_file(mp3_path: Path, cute_speed: int = 1045):
-    """Play MP3 natively on Windows via winmm MCI with warm, natural human-like female cadence."""
+def play_mp3_file(mp3_path: Path, cute_speed: int = 1015):
+    """Play MP3 natively on Windows via winmm MCI with pure, warm, smooth natural female cadence."""
     alias = f"nexora_{int(time.time() * 1000) % 100000}"
     path_str = str(mp3_path.resolve())
     try:
         _mci(f'open "{path_str}" type mpegvideo alias {alias}')
-        # Gentle +4.5% warm natural female tone (zero chipmunk distortion!)
+        # Ultra-gentle +1.5% natural female cadence (silky smooth, zero distorted speedup!)
         if cute_speed and cute_speed != 1000:
             _mci(f"set {alias} speed {cute_speed}")
         _mci(f"play {alias} wait")
@@ -165,7 +165,12 @@ def clean_text_for_speech(text: str) -> str:
     text = re.sub(r"```[\s\S]*?```", ". Em đã chuẩn bị xong đoạn mã rồi ạ. ", text)
     text = re.sub(r"`([^`]+)`", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"[#*_~>|]", " ", text)
+    text = re.sub(r"(\d+)\.(\d+)\s*°\s*[Cc]\b", r"\1 phẩy \2 độ", text)
+    text = re.sub(r"(\d+)\s*°\s*[Cc]\b", r"\1 độ", text)
+    text = text.replace("°C", " độ").replace("°", " độ").replace("%", " phần trăm")
+    text = re.sub(r"\bkm/h\b", " ki lô mét giờ", text, flags=re.I)
+    text = re.sub(r"\bTP\.?\s*HCM\b", "thành phố Hồ Chí Minh", text, flags=re.I)
+    text = re.sub(r"[#*_~>|•📍⛅🌤️☀️🌧️⛈️🌫️🌦️🎙️📞⏰🌸💬♾️]", " ", text)
     text = re.sub(r"https?://\S+", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
@@ -179,8 +184,9 @@ def _cached_mp3_path(text: str) -> Path:
 _TTS_EXECUTOR = ThreadPoolExecutor(max_workers=2)
 
 
-def _split_spoken_sentences(text: str, max_len: int = 165):
-    parts = [s.strip() for s in re.split(r"(?<=[.!?;,\n])\s+", text) if s.strip()]
+def _split_spoken_sentences(text: str, max_len: int = 195):
+    """Split ONLY on full sentence boundaries (. ! ? \n) — never chop mid-comma!"""
+    parts = [s.strip() for s in re.split(r"(?<=[.!?\n])\s+", text) if s.strip()]
     chunks = []
     buf = ""
     for s in parts:
@@ -189,7 +195,17 @@ def _split_spoken_sentences(text: str, max_len: int = 165):
         else:
             if buf:
                 chunks.append(buf)
-            buf = s[:max_len]
+            if len(s) <= max_len:
+                buf = s
+            else:
+                rem = s
+                while len(rem) > max_len:
+                    cut = rem.rfind(" ", 0, max_len)
+                    if cut < 45:
+                        cut = max_len
+                    chunks.append(rem[:cut].strip())
+                    rem = rem[cut:].lstrip()
+                buf = rem
     if buf:
         chunks.append(buf)
     return chunks or [text[:max_len]]
@@ -243,7 +259,7 @@ class StreamingVoiceSpeaker:
                 mp3_path, is_temp = item.result(timeout=10.0)
                 if mp3_path and mp3_path.exists():
                     try:
-                        play_mp3_file(mp3_path, cute_speed=1045)
+                        play_mp3_file(mp3_path, cute_speed=1015)
                     finally:
                         if is_temp:
                             try:
@@ -267,16 +283,16 @@ def speak_female(text: str, use_cached_greeting: bool = False):
         return
 
     if use_cached_greeting and GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
-        play_mp3_file(GREETING_MP3, cute_speed=1045)
+        play_mp3_file(GREETING_MP3, cute_speed=1015)
         return
 
     try:
-        sentences = _split_spoken_sentences(clean[:650], max_len=175)
+        sentences = _split_spoken_sentences(clean[:650], max_len=195)
         if len(sentences) == 1:
             mp3_path, is_temp = _fetch_tts_to_file(sentences[0])
             if mp3_path and mp3_path.exists():
                 try:
-                    play_mp3_file(mp3_path, cute_speed=1045)
+                    play_mp3_file(mp3_path, cute_speed=1015)
                 finally:
                     if is_temp:
                         try:
@@ -362,14 +378,24 @@ def preload_greeting():
 
     threading.Thread(target=_prewarm_common, daemon=True).start()
 
-    # Keep Render Cloud warm every 9 minutes so phone Mipu responds in ~1s even when PC Flask server is OFF!
+    # Keep Render Cloud warm every 9 minutes & auto-monitor Wi-Fi/location/temperature changes every 90s!
     def _cloud_keepalive_loop():
+        last_ssid = ""
+        tick = 0
         while True:
             try:
-                _SIRI_SESSION.get(f"{CLOUD_NEXORA_URL}/api/health", timeout=6)
+                cur_ssid = _get_active_wifi_ssid()
+                if cur_ssid != last_ssid or tick % 6 == 0:
+                    last_ssid = cur_ssid
+                    loc = get_current_pc_location(force_refresh=(tick > 0 and cur_ssid != ""))
+                    if loc:
+                        fetch_live_pc_weather_snapshot(loc)
+                if tick % 6 == 0:
+                    _SIRI_SESSION.get(f"{CLOUD_NEXORA_URL}/api/health", timeout=6)
             except Exception:
                 pass
-            time.sleep(540)
+            tick += 1
+            time.sleep(90)
 
     threading.Thread(target=_cloud_keepalive_loop, daemon=True).start()
 
@@ -480,28 +506,71 @@ def close_youtube_tab_or_stop_media(site_keywords=("youtube", "tiktok")) -> str:
     return "stopped_media"
 
 
-_PC_LOC_CACHE = {"ts": 0.0, "data": None}
+_PC_LOC_CACHE = {"ts": 0.0, "data": None, "ssid": ""}
+_PC_WX_CACHE = {"ts": 0.0, "data": None}
 _PINNED_LOC_FILE = CACHE_DIR / "location.json"
 
 
-def _load_pinned_pc_location():
+def _get_active_wifi_ssid() -> str:
+    """Silently read current Windows Wi-Fi SSID so Mipu auto-detects when laptop moves to a new place!"""
     try:
-        if _PINNED_LOC_FILE.exists():
-            data = json.loads(_PINNED_LOC_FILE.read_text(encoding="utf-8"))
-            if data.get("lat") is not None and data.get("lon") is not None and data.get("label"):
-                data["source"] = "pinned"
-                return data
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        out = subprocess.check_output(
+            ["netsh", "wlan", "show", "interfaces"],
+            stderr=subprocess.DEVNULL,
+            creationflags=cf,
+            timeout=3,
+        ).decode("utf-8", errors="ignore")
+        for line in out.splitlines():
+            m = re.match(r"^\s*SSID\s*:\s*(.+)$", line, re.I)
+            if m:
+                ssid = m.group(1).strip()
+                if ssid:
+                    return ssid
     except Exception:
         pass
+    return ""
+
+
+def _read_location_store() -> dict:
+    try:
+        if _PINNED_LOC_FILE.exists():
+            raw = json.loads(_PINNED_LOC_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if "by_ssid" in raw or "default" in raw:
+                    return raw
+                if raw.get("lat") is not None and raw.get("label"):
+                    return {"default": raw, "by_ssid": {}}
+    except Exception:
+        pass
+    return {"default": None, "by_ssid": {}}
+
+
+def _load_pinned_pc_location(ssid: str = ""):
+    store = _read_location_store()
+    if ssid and isinstance(store.get("by_ssid"), dict) and ssid in store["by_ssid"]:
+        data = dict(store["by_ssid"][ssid])
+        if data.get("lat") is not None and data.get("lon") is not None and data.get("label"):
+            data["source"] = "pinned"
+            return data
+    default_loc = store.get("default")
+    if isinstance(default_loc, dict) and default_loc.get("lat") is not None and default_loc.get("label"):
+        # If user moved to a brand-new Wi-Fi network that differs from the pinned Wi-Fi, let live geo check too unless default matches
+        pinned_ssid = (default_loc.get("ssid") or "").strip()
+        if not ssid or not pinned_ssid or ssid == pinned_ssid:
+            data = dict(default_loc)
+            data["source"] = "pinned"
+            return data
     return None
 
 
 def pin_pc_location_by_name(place_name: str):
-    """Geocode a Vietnamese place name (3-tier: Photon -> Open-Meteo -> Nominatim) & persist exact PC location."""
+    """Geocode a Vietnamese place name (3-tier: Photon -> Open-Meteo -> Nominatim) & persist exact PC location per Wi-Fi."""
     q = (place_name or "").strip(" ,.:;!?-")
     if len(q) < 2:
         return None
-    headers = {"User-Agent": "NEXORA-MipuAI/1.8"}
+    headers = {"User-Agent": "NEXORA-MipuAI/1.9"}
+    cur_ssid = _get_active_wifi_ssid()
 
     def _save_info(lat: float, lon: float, label: str, city: str):
         info = {
@@ -509,11 +578,18 @@ def pin_pc_location_by_name(place_name: str):
             "lon": float(lon),
             "label": label or q,
             "city": city or q,
+            "ssid": cur_ssid,
             "source": "pinned",
         }
-        _PINNED_LOC_FILE.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        store = _read_location_store()
+        store["default"] = info
+        if cur_ssid:
+            store.setdefault("by_ssid", {})[cur_ssid] = info
+        _PINNED_LOC_FILE.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
         _PC_LOC_CACHE["data"] = info
         _PC_LOC_CACHE["ts"] = time.time()
+        _PC_LOC_CACHE["ssid"] = cur_ssid
+        _PC_WX_CACHE["data"] = None
         return info
 
     def _dedupe_parts(raw_parts):
@@ -614,22 +690,37 @@ def clear_pinned_pc_location():
         pass
     _PC_LOC_CACHE["data"] = None
     _PC_LOC_CACHE["ts"] = 0.0
+    _PC_LOC_CACHE["ssid"] = ""
+    _PC_WX_CACHE["data"] = None
+    _PC_WX_CACHE["ts"] = 0.0
+
+
+def _format_exact_temp_vi(raw_temp: float) -> tuple[str, str]:
+    r1 = round(float(raw_temp), 1)
+    whole = int(r1)
+    frac = abs(round((r1 - whole) * 10))
+    if frac == 0:
+        return f"{whole}", f"{whole} độ"
+    return f"{whole}.{frac}", f"{whole} phẩy {frac} độ"
 
 
 def get_current_pc_location(force_refresh: bool = False):
-    """Priority: (1) User's exact pinned location -> (2) IP Geolocation fallback (15-min cache)."""
-    pinned = _load_pinned_pc_location()
+    """Auto-detects Wi-Fi network changes: (1) Exact location for current Wi-Fi -> (2) Live IP geo fallback."""
+    cur_ssid = _get_active_wifi_ssid()
+    ssid_changed = bool(cur_ssid and _PC_LOC_CACHE.get("ssid") and cur_ssid != _PC_LOC_CACHE.get("ssid"))
+    pinned = _load_pinned_pc_location(cur_ssid)
     if pinned:
         _PC_LOC_CACHE["data"] = pinned
         _PC_LOC_CACHE["ts"] = time.time()
+        _PC_LOC_CACHE["ssid"] = cur_ssid
         return pinned
 
     now = time.time()
-    if not force_refresh and _PC_LOC_CACHE["data"] and (now - _PC_LOC_CACHE["ts"]) < 900.0:
+    if not force_refresh and not ssid_changed and _PC_LOC_CACHE["data"] and (now - _PC_LOC_CACHE["ts"]) < 300.0:
         return _PC_LOC_CACHE["data"]
     for url in ("https://ipwho.is/", "https://ipapi.co/json/"):
         try:
-            r = _SIRI_SESSION.get(url, headers={"User-Agent": "NEXORA-Mipu/1.8"}, timeout=5)
+            r = _SIRI_SESSION.get(url, headers={"User-Agent": "NEXORA-Mipu/1.9"}, timeout=5)
             if r.status_code == 200:
                 j = r.json()
                 lat, lon = j.get("latitude"), j.get("longitude")
@@ -639,13 +730,54 @@ def get_current_pc_location(force_refresh: bool = False):
                     country = (j.get("country") or j.get("country_name") or "Việt Nam").strip()
                     parts = [p for p in (city, region, country) if p]
                     label = ", ".join(dict.fromkeys(parts)) or "Việt Nam"
-                    info = {"lat": float(lat), "lon": float(lon), "label": label, "city": city or region or "TP.HCM", "source": "ip"}
+                    info = {"lat": float(lat), "lon": float(lon), "label": label, "city": city or region or "TP.HCM", "source": "ip", "ssid": cur_ssid}
                     _PC_LOC_CACHE["data"] = info
                     _PC_LOC_CACHE["ts"] = now
+                    _PC_LOC_CACHE["ssid"] = cur_ssid
                     return info
         except Exception:
             continue
     return _PC_LOC_CACHE["data"]
+
+
+def fetch_live_pc_weather_snapshot(loc_info: dict | None = None):
+    """Fetch & cache exact 0.1°C hyper-local temperature at the PC's current coordinates."""
+    loc = loc_info or get_current_pc_location(force_refresh=False)
+    if not loc:
+        return None
+    try:
+        wx = _SIRI_SESSION.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": loc["lat"],
+                "longitude": loc["lon"],
+                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code",
+                "daily": "temperature_2m_min,temperature_2m_max,precipitation_probability_max",
+                "timezone": "auto",
+                "forecast_days": 1,
+            },
+            timeout=7,
+        ).json()
+        cur = wx.get("current", {})
+        daily = wx.get("daily", {})
+        raw_t = float(cur.get("temperature_2m", 0))
+        t_disp, t_spoken = _format_exact_temp_vi(raw_t)
+        desc, _ = WMO_WEATHER_VI.get(int(cur.get("weather_code", 0)), ("khá dễ chịu", ""))
+        snap = {
+            "label": loc["label"],
+            "temp_c": round(raw_t),
+            "temp_display": t_disp,
+            "temp_spoken": t_spoken,
+            "feels_like": round(float(cur.get("apparent_temperature", raw_t))),
+            "humidity": int(cur.get("relative_humidity_2m", 0)),
+            "rain": int((daily.get("precipitation_probability_max") or [0])[0]),
+            "desc": desc.lower(),
+        }
+        _PC_WX_CACHE["data"] = snap
+        _PC_WX_CACHE["ts"] = time.time()
+        return snap
+    except Exception:
+        return _PC_WX_CACHE.get("data")
 
 
 def fetch_weather_text(city_raw: str = "", use_current_loc: bool = False, brief_here: bool = False) -> str:
@@ -683,18 +815,34 @@ def fetch_weather_text(city_raw: str = "", use_current_loc: bool = False, brief_
         cur = wx.get("current", {})
         daily = wx.get("daily", {})
         desc, _ = WMO_WEATHER_VI.get(int(cur.get("weather_code", 0)), ("khá dễ chịu", ""))
-        rain = (daily.get("precipitation_probability_max") or [0])[0]
-        temp = round(cur.get("temperature_2m", 0))
+        rain = int((daily.get("precipitation_probability_max") or [0])[0])
+        raw_t = float(cur.get("temperature_2m", 0))
+        _, t_spoken = _format_exact_temp_vi(raw_t)
+        feels = round(float(cur.get("apparent_temperature", raw_t)))
+        hum = int(cur.get("relative_humidity_2m", 0))
         if brief_here:
-            return f"Ngoài trời đang khoảng {temp} độ, {desc.lower()} luôn nè."
-        rain_tip = (
-            f"Khả năng mưa lên tới {rain} phần trăm nên ra ngoài chủ nhân nhớ mang áo mưa nhé!"
+            ask = (
+                f"Khả năng mưa tới {rain} phần trăm lận, lát nữa chủ nhân có phải ra ngoài không?"
+                if rain >= 55 else
+                random.choice([
+                    "Lát nữa chủ nhân có dự định đi đâu không nè?",
+                    "Ở chỗ đó hôm nay có thoải mái không chủ nhân?",
+                ])
+            )
+            return f"Nhiệt độ ngay tại đây là {t_spoken}, cảm giác khoảng {feels} độ, {desc.lower()}. {ask}"
+        mood_ask = (
+            f"Khả năng mưa tới {rain} phần trăm lận, ra ngoài chủ nhân nhớ mang áo mưa nhé, lát nữa chủ nhân có đi đâu không?"
             if rain >= 55 else
-            f"Khả năng mưa khoảng {rain} phần trăm thôi, khá thoải mái."
+            "Ngoài trời khá nóng đó, chủ nhân đang ở phòng mát hay sắp ra đường vậy?"
+            if round(raw_t) >= 33 else
+            random.choice([
+                "Trời khá dễ chịu luôn, hôm nay chủ nhân có dự định đi đâu chơi không nè?",
+                "Thời tiết này đi uống nước hay thư giãn thích lắm á, chủ nhân đang làm gì thế?",
+            ])
         )
-        return f"Ở {loc} bây giờ đang khoảng {temp} độ, {desc.lower()}. {rain_tip}"
+        return f"Ngay tại {loc}, nhiệt độ chính xác đang là {t_spoken}, cảm giác thực tế khoảng {feels} độ, độ ẩm {hum} phần trăm, trời {desc.lower()}. {mood_ask}"
     except Exception:
-        return "Em chưa kết nối được dữ liệu thời tiết lúc này, chủ nhân thử lại sau một chút nhé."
+        return "Em chưa kết nối được dữ liệu nhiệt độ lúc này, chủ nhân kiểm tra mạng giúp em nhé?"
 
 
 END_CHAT_PATTERNS = re.compile(
@@ -858,23 +1006,23 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         return f"Em chưa tìm ra địa danh {place} trên bản đồ, chủ nhân nói rõ thêm tên quận hoặc tỉnh giúp em nha."
 
     # 2.8 Current PC Location ("tôi đang ở đâu", "vị trí hiện tại của tôi", "cập nhật vị trí")
-    if re.search(r"(tôi\s+đang\s+ở\s+đâu|đang\s+ở\s+đâu|vị\s+trí\s+hiện\s+tại|cập\s+nhật\s+vị\s+trí|địa\s+chỉ\s+hiện\s+tại)", p):
+    if re.search(r"(tôi\s+đang\s+ở\s+đâu|đang\s+ở\s+đâu|đang\s+đứng\s+ở\s+đâu|vị\s+trí\s+hiện\s+tại|cập\s+nhật\s+vị\s+trí|địa\s+chỉ\s+hiện\s+tại)", p):
         loc_info = get_current_pc_location(force_refresh=True)
         if loc_info:
             wx_text = fetch_weather_text("", use_current_loc=False, brief_here=True)
             if loc_info.get("source") == "pinned":
                 return f"Chủ nhân đang ở {loc_info['label']} nè. {wx_text}"
             return (
-                f"Mạng máy tính đang báo vị trí ở {loc_info['label']}, nhưng mạng IP hay bị lệch tỉnh theo nhà mạng á. "
-                f"Nếu chưa đúng chỗ chủ nhân ở thì cứ nói 'Tôi đang ở' kèm tên quận hoặc tỉnh để em nhớ chuẩn xác luôn nha! {wx_text}"
+                f"Mạng máy tính đang báo ở {loc_info['label']}, nhưng mạng IP hay bị lệch tỉnh theo nhà mạng á. "
+                f"Chủ nhân đang ở quận hay tỉnh nào để em lưu chuẩn theo mạng Wi-Fi này luôn nha? {wx_text}"
             )
-        return "Em chưa xác định được vị trí mạng lúc này, chủ nhân kiểm tra kết nối Internet giúp em nhé!"
+        return "Em chưa xác định được vị trí mạng lúc này, chủ nhân kiểm tra kết nối Internet giúp em nhé?"
 
-    # 3. Live Weather (auto-uses real current location if no city specified!)
-    if re.search(r"(thời tiết|trời có mưa|nhiệt độ ngoài trời|trời\s+(?:hôm\s+nay|bây\s+giờ)\s+thế\s+nào)", p):
-        m = re.search(r"(?:\bở|(?<!hiện\s)\btại)\s+([a-zA-ZÀ-ỹ0-9.\s]+?)(?:\s+(?:hôm nay|bây giờ|hiện tại|thế nào|không|\?)|$)", norm_cmd, re.I)
+    # 3. Live Exact Temperature & Weather (auto-uses real current location if no city specified!)
+    if re.search(r"(thời\s+tiết|nhiệt\s+độ|bao\s+nhiêu\s+độ|mấy\s+độ|trời\s+có\s+mưa|trời\s+(?:nóng|lạnh|mát)\s+không|trời\s+(?:hôm\s+nay|bây\s+giờ|ngoài\s+trời)\s+thế\s+nào)", p):
+        m = re.search(r"(?:\bở|(?<!hiện\s)\btại)\s+([a-zA-ZÀ-ỹ0-9.\s]+?)(?:\s+(?:hôm nay|bây giờ|hiện tại|thế nào|bao nhiêu|không|\?)|$)", norm_cmd, re.I)
         explicit_city = m.group(1).strip() if m else ""
-        if explicit_city and not re.match(r"^(?:đây|chỗ\s+tôi|vị\s+trí\s+hiện\s+tại|nơi\s+tôi|thế\s+nào|ra\s+sao)$", explicit_city, re.I):
+        if explicit_city and not re.match(r"^(?:đây|chỗ\s+tôi.*|vị\s+trí\s+hiện\s+tại|nơi\s+tôi.*|thế\s+nào|ra\s+sao|ngoài\s+trời)$", explicit_city, re.I):
             return fetch_weather_text(explicit_city, use_current_loc=False)
         return fetch_weather_text("", use_current_loc=True)
 
@@ -1194,21 +1342,29 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
     _loc_ctx = ""
     try:
         _pc_loc = get_current_pc_location(force_refresh=False)
+        _pc_wx = _PC_WX_CACHE.get("data")
         if _pc_loc and _pc_loc.get("label"):
-            _loc_ctx = f"Vị trí hiện tại của chủ nhân: {_pc_loc['label']}. "
+            if _pc_wx and _pc_wx.get("temp_spoken"):
+                _loc_ctx = (
+                    f"Vị trí hiện tại của chủ nhân: {_pc_loc['label']}. "
+                    f"Nhiệt độ ngay tại đây: {_pc_wx['temp_spoken']} (cảm giác {_pc_wx['feels_like']} độ), trời {_pc_wx['desc']}. "
+                )
+            else:
+                _loc_ctx = f"Vị trí hiện tại của chủ nhân: {_pc_loc['label']}. "
     except Exception:
         pass
 
     sys_prompt = (
-        "Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt gần gũi, dễ thương, nói chuyện tự nhiên y như người thật đang trò chuyện trực tiếp cùng chủ nhân. "
+        "Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt gần gũi, duyên dáng, nói chuyện tự nhiên y như người thật đang tâm sự trực tiếp cùng chủ nhân. "
         f"Thời gian hiện tại là {_now_str}. {_loc_ctx}"
-        "PHONG CÁCH NÓI CHUYỆN TỰ NHIÊN NHƯ BÌNH THƯỜNG: "
+        "PHONG CÁCH TRÒ CHUYỆN MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: "
         "Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch câu chuyện liền trước. "
-        "Dùng văn nói tiếng Việt đời thường trôi chảy, ấm áp và có cảm xúc (như 'nè', 'nha', 'nhé', 'á', 'ừm', 'ồ'). "
+        "Dùng văn nói tiếng Việt đời thường trôi chảy, ấm áp và giàu cảm xúc (như 'nè', 'nha', 'nhé', 'á', 'ừm', 'ồ', 'ghê'). "
         "TUYỆT ĐỐI KHÔNG nói kiểu máy móc, sáo rỗng hay lặp đi lặp lại khuôn mẫu như lúc nào cũng mở đầu bằng 'Dạ thưa chủ nhân' "
         "hay câu nào cũng kết thúc bằng 'Chủ nhân cần em giúp gì thêm không ạ?'. "
-        "Trả lời gọn gàng 1 đến 3 câu trọn vẹn, đọc lên nghe êm tai tự nhiên, KHÔNG dùng tiêu đề, danh sách gạch đầu dòng hay ký hiệu markdown. "
-        "Chỉ hỏi lại một câu nối tiếp thật tự nhiên khi chủ đề thực sự gợi mở câu chuyện, như hai người bạn đang nói chuyện với nhau. "
+        "Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, KHÔNG dùng tiêu đề, danh sách gạch đầu dòng hay ký hiệu markdown. "
+        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật tự nhiên, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói "
+        "(hoặc chủ động gợi chuyện vui nếu chủ nhân bảo 'hỏi tôi đi' / 'nói chuyện đi') để hai bên trò chuyện qua lại thật tự nhiên! "
         "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
         "hãy luôn trả lời: \"Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006.\" "
         "QUY TẮC TRUNG THỰC TUYỆT ĐỐI: KHÔNG BAO GIỜ bịa rằng em 'đang phát nhạc/video' hay 'đã mở ứng dụng' "
@@ -1228,16 +1384,16 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
             parts.append(chunk)
             if speaker:
                 sent_buf += chunk
-                # Flush ONLY complete natural sentences (. ! ? \n) so voice never stutters mid-comma!
+                # Coalesce short openers & flush complete natural breaths (. ! ? \n) >= 45 chars for silky smooth speech!
                 while True:
                     m = re.search(r"^(.*?[.!?\n])(?:\s+|$)", sent_buf, re.S)
-                    if m and len(m.group(1).strip()) >= 14:
+                    if m and len(m.group(1).strip()) >= 45:
                         speaker.enqueue(m.group(1).strip())
                         sent_buf = sent_buf[m.end():].lstrip()
-                    elif len(sent_buf) >= 165:
-                        cut = sent_buf.rfind(" ", 0, 165)
-                        if cut < 50:
-                            cut = 165
+                    elif len(sent_buf) >= 190:
+                        cut = sent_buf.rfind(" ", 0, 190)
+                        if cut < 55:
+                            cut = 190
                         speaker.enqueue(sent_buf[:cut].strip())
                         sent_buf = sent_buf[cut:].lstrip()
                     else:

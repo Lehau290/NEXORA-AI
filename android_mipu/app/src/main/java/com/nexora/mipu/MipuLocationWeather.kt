@@ -14,6 +14,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -22,16 +30,19 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
- * High-Accuracy Real-Time Location & Local Weather Engine (Realme C53 & Xiaomi Redmi Pad 2 9.7):
- * - Races FUSED_PROVIDER (Android 12+) + GPS_PROVIDER + NETWORK_PROVIDER simultaneously (up to 7.5s)
- *   and selects the freshest, highest-accuracy fix (in meters)!
- * - Keeps a zero-battery PASSIVE_PROVIDER listener active so GPS stays instantly fresh whenever any app uses Maps/Grab/Zalo.
- * - Supports explicit Voice/Manual Location Pinning ("Tôi đang ở ...") AND GPS-off detection so Mipu NEVER reports a wrong ISP gateway city silently!
- * - Street/Ward/District/City Vietnamese reverse geocoding (API 33+ Geocoder + Nominatim zoom=18).
+ * Google-Maps-Grade Continuous Auto-Tracking Location & Hyper-Local Exact Temperature Engine
+ * (Realme C53 & Xiaomi Redmi Pad 2 9.7):
+ * - Engine 1 (Primary): Google Play Services FusedLocationProviderClient (PRIORITY_HIGH_ACCURACY)
+ *   fusing Wi-Fi routers + Cell towers + GPS satellites -> locks exact street indoors in < 1s!
+ * - Engine 2 (Backup): Android Framework LocationManager (FUSED + GPS + NETWORK + PASSIVE).
+ * - Continuous Auto-Movement Tracker: Automatically detects whenever the user moves >= 25-55m
+ *   anywhere they go, reverse-geocodes exact street/ward/district/city, and refreshes exact
+ *   hyper-local temperature (0.1°C precision) right where they are standing!
  */
 class MipuLocationWeather(private val context: Context) {
 
@@ -54,7 +65,7 @@ class MipuLocationWeather(private val context: Context) {
         val lon: Double,
         val displayAddress: String,
         val shortCity: String,
-        val source: String, // "GPS" | "Fused GPS" | "Wi-Fi/Mạng" | "Đã ghim" | "IP"
+        val source: String, // "GPS Chính xác" | "GPS" | "Wi-Fi/Mạng" | "Đã ghim" | "IP"
         val accuracyMeters: Int,
         val updatedAtMs: Long,
         val gpsSwitchOff: Boolean = false
@@ -63,6 +74,9 @@ class MipuLocationWeather(private val context: Context) {
     data class WeatherSnapshot(
         val locationLabel: String,
         val tempC: Int,
+        val tempExactC: Double,
+        val tempDisplay: String,
+        val tempSpokenVi: String,
         val feelsLikeC: Int,
         val humidity: Int,
         val windKmh: Int,
@@ -73,11 +87,28 @@ class MipuLocationWeather(private val context: Context) {
         val icon: String
     )
 
+    private data class GeoPinResult(
+        val lat: Double,
+        val lon: Double,
+        val displayAddr: String,
+        val shortCity: String
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val geoExecutor = Executors.newSingleThreadExecutor()
+
     @Volatile private var cachedLocation: LiveLocation? = null
     @Volatile private var cachedWeather: Pair<Long, WeatherSnapshot>? = null
-    @Volatile private var passiveListener: LocationListener? = null
-    @Volatile private var latestPassiveFix: Location? = null
+    @Volatile private var latestLiveFix: Location? = null
+    @Volatile private var lastGeocodedLat: Double = Double.NaN
+    @Volatile private var lastGeocodedLon: Double = Double.NaN
+    @Volatile private var lastAutoRefreshMs: Long = 0L
+    @Volatile private var trackingActive: Boolean = false
+
+    @Volatile private var fusedClient: FusedLocationProviderClient? = null
+    @Volatile private var fusedCallback: LocationCallback? = null
+    private val nativeListeners = ArrayList<LocationListener>()
+    @Volatile private var autoUpdateListener: ((LiveLocation, WeatherSnapshot?) -> Unit)? = null
 
     private fun prefs() = context.getSharedPreferences(PREF_LOC, Context.MODE_PRIVATE)
 
@@ -85,6 +116,11 @@ class MipuLocationWeather(private val context: Context) {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         return fine || coarse
+    }
+
+    fun hasBackgroundLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return hasLocationPermission()
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
 
     fun isDeviceLocationEnabled(): Boolean {
@@ -98,48 +134,179 @@ class MipuLocationWeather(private val context: Context) {
         } catch (_: Exception) { true }
     }
 
-    /** Start a zero-battery passive listener so Mipu immediately gets every GPS fix obtained by the phone! */
+    /**
+     * Start continuous auto-movement GPS + Wi-Fi + Cell tracking!
+     * Automatically fires every time the user moves >= 25-55m anywhere they travel,
+     * refreshing exact address + exact hyper-local temperature automatically.
+     */
     @SuppressLint("MissingPermission")
-    fun startPassiveUpdates() {
-        if (!hasLocationPermission() || passiveListener != null) return
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        val listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) {
-                val prev = latestPassiveFix
-                if (prev == null || location.time > prev.time || location.accuracy < prev.accuracy) {
-                    latestPassiveFix = location
-                }
-            }
-            @Deprecated("Deprecated in Java")
-            override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
-        }
+    fun startContinuousTracking(onAutoUpdated: ((LiveLocation, WeatherSnapshot?) -> Unit)? = null) {
+        autoUpdateListener = onAutoUpdated
+        if (!hasLocationPermission() || trackingActive) return
+        trackingActive = true
+
+        // Engine 1: Google Play Services High-Accuracy Fused Location (indoor Wi-Fi + Cell + GPS, exact like Google Maps!)
         mainHandler.post {
             try {
-                if (lm.allProviders.contains(LocationManager.PASSIVE_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 60_000L, 50f, listener, Looper.getMainLooper())
-                    passiveListener = listener
+                val client = LocationServices.getFusedLocationProviderClient(context)
+                fusedClient = client
+                val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 15_000L)
+                    .setMinUpdateIntervalMillis(8_000L)
+                    .setMinUpdateDistanceMeters(25f)
+                    .build()
+                val cb = object : LocationCallback() {
+                    override fun onLocationResult(result: LocationResult) {
+                        val loc = result.lastLocation ?: return
+                        handleIncomingLiveFix(loc, isFusedGms = true)
+                    }
                 }
-            } catch (_: Exception) {}
-        }
-    }
+                fusedCallback = cb
+                client.requestLocationUpdates(req, cb, Looper.getMainLooper())
+                // Grab immediate last known Fused location too
+                client.lastLocation.addOnSuccessListener { loc ->
+                    if (loc != null) handleIncomingLiveFix(loc, isFusedGms = true)
+                }
+            } catch (_: Throwable) {
+                // Device without Play Services -> Engine 2 below handles everything seamlessly
+            }
 
-    fun stopPassiveUpdates() {
-        val l = passiveListener ?: return
-        passiveListener = null
-        mainHandler.post {
+            // Engine 2: Native Android LocationManager (GPS + NETWORK + PASSIVE backup)
             try {
                 val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-                lm.removeUpdates(l)
+                val providersToWatch = ArrayList<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
+                    providersToWatch.add(LocationManager.FUSED_PROVIDER)
+                }
+                if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) providersToWatch.add(LocationManager.GPS_PROVIDER)
+                if (lm.allProviders.contains(LocationManager.NETWORK_PROVIDER)) providersToWatch.add(LocationManager.NETWORK_PROVIDER)
+                if (lm.allProviders.contains(LocationManager.PASSIVE_PROVIDER)) providersToWatch.add(LocationManager.PASSIVE_PROVIDER)
+
+                synchronized(nativeListeners) {
+                    for (prov in providersToWatch) {
+                        try {
+                            val l = object : LocationListener {
+                                override fun onLocationChanged(location: Location) {
+                                    handleIncomingLiveFix(location, isFusedGms = false)
+                                }
+                                @Deprecated("Deprecated in Java")
+                                override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+                            }
+                            val minTime = if (prov == LocationManager.PASSIVE_PROVIDER) 30_000L else 20_000L
+                            val minDist = if (prov == LocationManager.PASSIVE_PROVIDER) 30f else 35f
+                            lm.requestLocationUpdates(prov, minTime, minDist, l, Looper.getMainLooper())
+                            nativeListeners.add(l)
+                        } catch (_: Exception) {}
+                    }
+                }
             } catch (_: Exception) {}
         }
     }
 
-    private data class GeoPinResult(
-        val lat: Double,
-        val lon: Double,
-        val displayAddr: String,
-        val shortCity: String
-    )
+    fun stopContinuousTracking() {
+        trackingActive = false
+        autoUpdateListener = null
+        mainHandler.post {
+            try {
+                val cb = fusedCallback
+                if (cb != null) fusedClient?.removeLocationUpdates(cb)
+            } catch (_: Throwable) {}
+            fusedCallback = null
+            try {
+                val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                synchronized(nativeListeners) {
+                    for (l in nativeListeners) {
+                        try { lm.removeUpdates(l) } catch (_: Exception) {}
+                    }
+                    nativeListeners.clear()
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Float {
+        if (lat1.isNaN() || lon1.isNaN() || lat2.isNaN() || lon2.isNaN()) return Float.MAX_VALUE
+        val out = FloatArray(1)
+        Location.distanceBetween(lat1, lon1, lat2, lon2, out)
+        return out[0]
+    }
+
+    /** Called every time GPS/Wi-Fi detects movement -> auto-updates address + exact temperature whenever moved >= 55m! */
+    private fun handleIncomingLiveFix(location: Location, isFusedGms: Boolean) {
+        val prev = latestLiveFix
+        val betterOrNewer = prev == null ||
+            (location.time - prev.time) > 15_000L ||
+            location.accuracy <= prev.accuracy ||
+            distanceMeters(prev.latitude, prev.longitude, location.latitude, location.longitude) >= 35f
+        if (!betterOrNewer) return
+        latestLiveFix = location
+
+        // If user physically travelled >= 250m away from an old manual pin, automatically release the old pin so Mipu follows them!
+        val pinned = getPinnedLocation()
+        if (pinned != null && location.accuracy <= 120f) {
+            val movedFromPin = distanceMeters(pinned.lat, pinned.lon, location.latitude, location.longitude)
+            if (movedFromPin >= 250f) {
+                clearPinPrefsOnly()
+            }
+        }
+
+        val movedFromGeocoded = distanceMeters(lastGeocodedLat, lastGeocodedLon, location.latitude, location.longitude)
+        val now = System.currentTimeMillis()
+        val shouldAutoGeocode = lastGeocodedLat.isNaN() || movedFromGeocoded >= 55f || (now - lastAutoRefreshMs) >= 10 * 60_000L
+        if (!shouldAutoGeocode) return
+
+        // Avoid redundant overlapping refreshes within 12 seconds unless user moved rapidly (>= 120m)
+        if ((now - lastAutoRefreshMs) < 12_000L && movedFromGeocoded < 120f) return
+        lastAutoRefreshMs = now
+        lastGeocodedLat = location.latitude
+        lastGeocodedLon = location.longitude
+
+        geoExecutor.submit {
+            try {
+                val srcLabel = when {
+                    isFusedGms -> "GPS Chính xác"
+                    location.provider == LocationManager.GPS_PROVIDER -> "GPS"
+                    location.provider == "fused" -> "GPS+Wi-Fi"
+                    location.provider == LocationManager.NETWORK_PROVIDER -> "Wi-Fi/Mạng"
+                    else -> "GPS"
+                }
+                val (fullAddr, shortCity) = reverseGeocodeVietnamese(location.latitude, location.longitude, null)
+                val live = LiveLocation(
+                    lat = location.latitude,
+                    lon = location.longitude,
+                    displayAddress = fullAddr,
+                    shortCity = shortCity,
+                    source = srcLabel,
+                    accuracyMeters = location.accuracy.roundToInt(),
+                    updatedAtMs = System.currentTimeMillis(),
+                    gpsSwitchOff = !isDeviceLocationEnabled()
+                )
+                cachedLocation = live
+                saveLastRealGps(live)
+
+                val wx = fetchWeatherAt(live.lat, live.lon, live.shortCity)?.also {
+                    cachedWeather = Pair(System.currentTimeMillis(), it)
+                }
+                publishToStateBus(live, wx)
+                autoUpdateListener?.invoke(live, wx)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun publishToStateBus(live: LiveLocation, wx: WeatherSnapshot?) {
+        val accSuffix = if (live.accuracyMeters in 1..400) " ±${live.accuracyMeters}m" else ""
+        MipuStateBus.currentLocationText = "📍 ${live.displayAddress} (${live.source}$accSuffix)"
+        if (wx != null) {
+            MipuStateBus.currentWeatherText = "${wx.icon} ${wx.tempDisplay}°C (Cảm giác ${wx.feelsLikeC}°C) • ${wx.descriptionVi} • Mưa ${wx.rainChance}%"
+        }
+        MipuStateBus.notifyChanged()
+    }
+
+    private fun clearPinPrefsOnly() {
+        prefs().edit()
+            .remove(KEY_PIN_LAT).remove(KEY_PIN_LON)
+            .remove(KEY_PIN_ADDR).remove(KEY_PIN_CITY)
+            .apply()
+    }
 
     /** Save a user-specified exact place ("Tôi đang ở Quận 7, TP.HCM" / "Tôi ở Biên Hòa, Đồng Nai"). */
     fun pinCustomLocationByName(placeQuery: String): LiveLocation? {
@@ -156,16 +323,12 @@ class MipuLocationWeather(private val context: Context) {
         val live = LiveLocation(lat, lon, displayAddr, shortCity, "Đã ghim", 0, System.currentTimeMillis())
         cachedLocation = live
         cachedWeather = null
-        MipuStateBus.currentLocationText = "📍 $displayAddr (Đã ghim)"
-        MipuStateBus.notifyChanged()
+        publishToStateBus(live, null)
         return live
     }
 
     fun clearPinnedLocation() {
-        prefs().edit()
-            .remove(KEY_PIN_LAT).remove(KEY_PIN_LON)
-            .remove(KEY_PIN_ADDR).remove(KEY_PIN_CITY)
-            .apply()
+        clearPinPrefsOnly()
         cachedLocation = null
         cachedWeather = null
     }
@@ -208,34 +371,49 @@ class MipuLocationWeather(private val context: Context) {
         if (a == null) return b
         if (b == null) return a
         val timeDelta = b.time - a.time
-        if (timeDelta > 120_000L) return b
-        if (timeDelta < -120_000L) return a
+        if (timeDelta > 45_000L) return b
+        if (timeDelta < -45_000L) return a
         return if (b.accuracy <= a.accuracy) b else a
     }
 
-    /** Get the MOST ACCURATE real-time phone location (Multi-Provider Fused/GPS/Network -> Pinned -> Last GPS -> IP). */
+    /** Get the MOST ACCURATE real-time phone location right where the user is standing! */
     @SuppressLint("MissingPermission")
-    fun getCurrentLocation(forceRefresh: Boolean = false, preferGpsOverPin: Boolean = false): LiveLocation? {
+    fun getCurrentLocation(forceRefresh: Boolean = false, preferGpsOverPin: Boolean = true): LiveLocation? {
         val now = System.currentTimeMillis()
         if (!preferGpsOverPin) {
             val pinned = getPinnedLocation()
             if (pinned != null) {
                 cachedLocation = pinned
-                MipuStateBus.currentLocationText = "📍 ${pinned.shortCity} (Đã ghim)"
-                MipuStateBus.notifyChanged()
+                publishToStateBus(pinned, cachedWeather?.second)
                 return pinned
             }
         }
 
         val prev = cachedLocation
-        if (!forceRefresh && prev != null && prev.source != "IP" && (now - prev.updatedAtMs) < 5 * 60_000L) {
+        val liveFixSnapshot = latestLiveFix
+        // If our continuous tracker ALREADY moved >= 45m since cachedLocation, force a fresh reverse geocode!
+        val movedSinceCached = if (prev != null && liveFixSnapshot != null) {
+            distanceMeters(prev.lat, prev.lon, liveFixSnapshot.latitude, liveFixSnapshot.longitude) >= 45f
+        } else false
+
+        if (!forceRefresh && !movedSinceCached && prev != null && prev.source != "IP" && (now - prev.updatedAtMs) < 2 * 60_000L) {
             return prev
         }
 
         val gpsEnabled = isDeviceLocationEnabled()
-        var bestFix: Location? = latestPassiveFix
+        var bestFix: Location? = liveFixSnapshot
+        var fromGmsFused = false
 
         if (hasLocationPermission() && gpsEnabled) {
+            // Step 1: Google Play Services High-Accuracy Fused Fix (fastest & sharpest indoors/outdoors!)
+            val gmsFresh = requestGmsFusedFreshFix()
+            if (gmsFresh != null) {
+                val chosen = pickBetterFix(bestFix, gmsFresh)
+                if (chosen === gmsFresh) fromGmsFused = true
+                bestFix = chosen
+            }
+
+            // Step 2: Native LocationManager check + race if GMS didn't lock <= 35m yet
             val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
             val providers = buildList {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
@@ -252,28 +430,29 @@ class MipuLocationWeather(private val context: Context) {
                 } catch (_: Exception) {}
             }
 
-            // Always request a fresh multi-provider fix when forced, stale (> 3 min), or inaccurate (> 120m)!
-            val needsFresh = forceRefresh || bestFix == null || (now - bestFix.time) > 3 * 60_000L || bestFix.accuracy > 120f
-            if (needsFresh) {
-                val fresh = requestMultiProviderFreshFix(lm)
-                if (fresh != null) bestFix = pickBetterFix(bestFix, fresh)
+            val needNativeRace = bestFix == null || (now - bestFix.time) > 90_000L || bestFix.accuracy > 55f
+            if (needNativeRace) {
+                val nativeFresh = requestMultiProviderFreshFix(lm)
+                if (nativeFresh != null) bestFix = pickBetterFix(bestFix, nativeFresh)
             }
         }
 
         if (bestFix != null) {
-            if (preferGpsOverPin) {
-                prefs().edit()
-                    .remove(KEY_PIN_LAT).remove(KEY_PIN_LON)
-                    .remove(KEY_PIN_ADDR).remove(KEY_PIN_CITY)
-                    .apply()
+            latestLiveFix = bestFix
+            if (preferGpsOverPin && bestFix.accuracy <= 120f) {
+                clearPinPrefsOnly()
             }
-            val srcLabel = when (bestFix.provider) {
-                LocationManager.GPS_PROVIDER -> "GPS"
-                "fused" -> "GPS+Wi-Fi"
-                LocationManager.NETWORK_PROVIDER -> "Wi-Fi/Mạng"
+            val srcLabel = when {
+                fromGmsFused -> "GPS Chính xác"
+                bestFix.provider == LocationManager.GPS_PROVIDER -> "GPS"
+                bestFix.provider == "fused" -> "GPS+Wi-Fi"
+                bestFix.provider == LocationManager.NETWORK_PROVIDER -> "Wi-Fi/Mạng"
                 else -> "GPS"
             }
             val (fullAddr, shortCity) = reverseGeocodeVietnamese(bestFix.latitude, bestFix.longitude, null)
+            lastGeocodedLat = bestFix.latitude
+            lastGeocodedLon = bestFix.longitude
+            lastAutoRefreshMs = System.currentTimeMillis()
             val live = LiveLocation(
                 lat = bestFix.latitude,
                 lon = bestFix.longitude,
@@ -286,13 +465,18 @@ class MipuLocationWeather(private val context: Context) {
             )
             cachedLocation = live
             saveLastRealGps(live)
-            val accSuffix = if (live.accuracyMeters in 1..500) " ±${live.accuracyMeters}m" else ""
-            MipuStateBus.currentLocationText = "📍 ${live.displayAddress} ($srcLabel$accSuffix)"
-            MipuStateBus.notifyChanged()
+            publishToStateBus(live, cachedWeather?.second)
             return live
         }
 
-        // If GPS switch is off or indoors with no fix yet, prefer previously confirmed real GPS over wrong ISP IP!
+        // Fallback 1: User's explicitly pinned location (if GPS wasn't available)
+        getPinnedLocation()?.let { pinned ->
+            cachedLocation = pinned
+            publishToStateBus(pinned, cachedWeather?.second)
+            return pinned
+        }
+
+        // Fallback 2: Previously confirmed real GPS (much better than wrong ISP IP!)
         loadLastRealGps()?.let { lastGps ->
             val updated = lastGps.copy(gpsSwitchOff = !gpsEnabled)
             cachedLocation = updated
@@ -301,7 +485,7 @@ class MipuLocationWeather(private val context: Context) {
             return updated
         }
 
-        // Last resort: IP geolocation (clearly labeled as approximate IP!)
+        // Fallback 3: Approximate IP geolocation (clearly flagged)
         val ipGeo = fetchIpGeolocation()
         if (ipGeo != null) {
             val live = LiveLocation(
@@ -322,7 +506,29 @@ class MipuLocationWeather(private val context: Context) {
         return prev
     }
 
-    /** Race FUSED_PROVIDER + GPS_PROVIDER + NETWORK_PROVIDER simultaneously and pick the sharpest fix! */
+    /** High-accuracy Google Play Services Fused fix (uses Wi-Fi routers + Cell + GPS like Google Maps!). */
+    @SuppressLint("MissingPermission")
+    private fun requestGmsFusedFreshFix(): Location? {
+        return try {
+            val client = fusedClient ?: LocationServices.getFusedLocationProviderClient(context).also { fusedClient = it }
+            val cts = CancellationTokenSource()
+            val latch = CountDownLatch(1)
+            var captured: Location? = null
+            client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
+                .addOnSuccessListener { loc: Location? ->
+                    if (loc != null) captured = loc
+                    latch.countDown()
+                }
+                .addOnFailureListener { latch.countDown() }
+            latch.await(4500, TimeUnit.MILLISECONDS)
+            try { cts.cancel() } catch (_: Exception) {}
+            captured
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Native multi-provider fallback race (FUSED_PROVIDER + GPS_PROVIDER + NETWORK_PROVIDER). */
     @SuppressLint("MissingPermission")
     private fun requestMultiProviderFreshFix(lm: LocationManager): Location? {
         val candidates = ArrayList<String>()
@@ -347,8 +553,7 @@ class MipuLocationWeather(private val context: Context) {
                 if (best == null || loc.accuracy < best!!.accuracy) {
                     best = loc
                 }
-                // Stop waiting immediately once we have a crisp <= 45m fix!
-                if (loc.accuracy <= 45f) {
+                if (loc.accuracy <= 35f) {
                     latch.countDown()
                 }
             }
@@ -363,7 +568,7 @@ class MipuLocationWeather(private val context: Context) {
                         }
                     } catch (_: Exception) {}
                 }
-                latch.await(6500, TimeUnit.MILLISECONDS)
+                latch.await(5500, TimeUnit.MILLISECONDS)
             } else {
                 mainHandler.post {
                     for (prov in candidates) {
@@ -378,7 +583,7 @@ class MipuLocationWeather(private val context: Context) {
                         } catch (_: Exception) {}
                     }
                 }
-                latch.await(6500, TimeUnit.MILLISECONDS)
+                latch.await(5500, TimeUnit.MILLISECONDS)
                 mainHandler.post {
                     for (l in activeListeners) {
                         try { lm.removeUpdates(l) } catch (_: Exception) {}
@@ -389,15 +594,27 @@ class MipuLocationWeather(private val context: Context) {
         return best
     }
 
+    private fun dedupeAddressParts(rawParts: List<String>): List<String> {
+        val out = ArrayList<String>()
+        for (p in rawParts) {
+            val s = p.trim()
+            if (s.isEmpty()) continue
+            val sl = s.lowercase()
+            if (out.any { ex -> val el = ex.lowercase(); sl == el || sl.contains(el) || el.contains(sl) }) continue
+            out.add(s)
+        }
+        return out
+    }
+
     private fun forwardGeocodeVietnamese(place: String): GeoPinResult? {
-        // Tier 1: Photon OSM (works cleanly on Vietnamese ISPs + full ward/district/province queries)
+        // Tier 1: Photon OSM
         run {
             var conn1: HttpURLConnection? = null
             try {
                 val url = URL("https://photon.komoot.io/api/?q=${URLEncoder.encode("$place, Vietnam", "UTF-8")}&limit=3")
                 val c = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4500; readTimeout = 5000
-                    setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
+                    setRequestProperty("User-Agent", "NEXORA-MipuAI/1.9")
                 }
                 conn1 = c
                 if (c.responseCode == 200) {
@@ -417,22 +634,14 @@ class MipuLocationWeather(private val context: Context) {
                         if (coords != null && coords.length() >= 2) {
                             val lon = coords.getDouble(0)
                             val lat = coords.getDouble(1)
-                            val rawParts = listOf(
+                            val parts = dedupeAddressParts(listOf(
                                 props?.optString("name", "") ?: "",
                                 props?.optString("district", "") ?: "",
                                 props?.optString("locality", "") ?: "",
                                 props?.optString("city", "") ?: "",
                                 props?.optString("county", "") ?: "",
                                 props?.optString("state", "") ?: ""
-                            )
-                            val parts = ArrayList<String>()
-                            for (p in rawParts) {
-                                val s = p.trim()
-                                if (s.isEmpty()) continue
-                                val sl = s.lowercase()
-                                if (parts.any { ex -> val el = ex.lowercase(); sl == el || sl.contains(el) || el.contains(sl) }) continue
-                                parts.add(s)
-                            }
+                            ))
                             val full = parts.take(3).joinToString(", ").ifEmpty { place }
                             val shortCity = parts.takeLast(2).joinToString(", ").ifEmpty { full }
                             return GeoPinResult(lat, lon, full, shortCity)
@@ -445,7 +654,7 @@ class MipuLocationWeather(private val context: Context) {
             }
         }
 
-        // Tier 2: Open-Meteo Geocoding (ultra-reliable across all Vietnamese ISPs)
+        // Tier 2: Open-Meteo Geocoding
         val omQueries = buildList {
             add(place)
             if (place.contains(",")) add(place.substringBefore(",").trim())
@@ -457,7 +666,7 @@ class MipuLocationWeather(private val context: Context) {
                 val url = URL("https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(cand, "UTF-8")}&count=5&language=vi&format=json")
                 val c = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4500; readTimeout = 5000
-                    setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
+                    setRequestProperty("User-Agent", "NEXORA-MipuAI/1.9")
                 }
                 conn2 = c
                 if (c.responseCode == 200) {
@@ -473,12 +682,12 @@ class MipuLocationWeather(private val context: Context) {
                         }
                         val lat = chosen.getDouble("latitude")
                         val lon = chosen.getDouble("longitude")
-                        val parts = listOf(
+                        val parts = dedupeAddressParts(listOf(
                             chosen.optString("name", ""),
                             chosen.optString("admin2", ""),
                             chosen.optString("admin1", "")
-                        ).filter { it.isNotBlank() }.distinct()
-                        val full = parts.joinToString(", ").ifEmpty { place }
+                        ))
+                        val full = parts.take(3).joinToString(", ").ifEmpty { place }
                         val shortCity = parts.takeLast(2).joinToString(", ").ifEmpty { full }
                         return GeoPinResult(lat, lon, full, shortCity)
                     }
@@ -495,11 +704,11 @@ class MipuLocationWeather(private val context: Context) {
             val url = URL("https://nominatim.openstreetmap.org/search?format=jsonv2&q=${URLEncoder.encode("$place, Vietnam", "UTF-8")}&limit=1&addressdetails=1&accept-language=vi")
             val c = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4500; readTimeout = 5000
-                setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
+                setRequestProperty("User-Agent", "NEXORA-MipuAI/1.9")
             }
             conn3 = c
             if (c.responseCode == 200) {
-                val arr = org.json.JSONArray(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
+                val arr = JSONArray(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
                 if (arr.length() > 0) {
                     val top = arr.getJSONObject(0)
                     val lat = top.getDouble("lat")
@@ -521,8 +730,9 @@ class MipuLocationWeather(private val context: Context) {
         val ward = addr.optString("suburb", addr.optString("quarter", addr.optString("village", addr.optString("neighbourhood", ""))))
         val dist = addr.optString("city_district", addr.optString("county", addr.optString("town", addr.optString("district", ""))))
         val city = addr.optString("city", addr.optString("state", addr.optString("province", "")))
-        val full = listOf(road, ward, dist, city).filter { it.isNotBlank() }.distinct().joinToString(", ")
-        val shortCity = listOf(ward, dist, city).filter { it.isNotBlank() }.distinct().takeLast(2).joinToString(", ")
+        val parts = dedupeAddressParts(listOf(road, ward, dist, city))
+        val full = parts.joinToString(", ")
+        val shortCity = parts.takeLast(2).joinToString(", ")
         return Pair(full.ifEmpty { fallback }, shortCity.ifEmpty { full.ifEmpty { fallback } })
     }
 
@@ -531,17 +741,18 @@ class MipuLocationWeather(private val context: Context) {
         for (u in endpoints) {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                val c = (URL(u).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4500; readTimeout = 5000
-                    setRequestProperty("User-Agent", "MipuAI/1.8")
+                    setRequestProperty("User-Agent", "MipuAI/1.9")
                 }
-                if (conn.responseCode == 200) {
-                    val j = JSONObject(BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() })
+                conn = c
+                if (c.responseCode == 200) {
+                    val j = JSONObject(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
                     val lat = j.optDouble("latitude", Double.NaN)
                     val lon = j.optDouble("longitude", Double.NaN)
                     val city = j.optString("city", "").trim()
                     val region = j.optString("region", "").trim()
-                    val label = listOf(city, region).filter { it.isNotEmpty() }.distinct().joinToString(", ")
+                    val label = dedupeAddressParts(listOf(city, region)).joinToString(", ")
                     if (!lat.isNaN() && !lon.isNaN()) {
                         return Triple(lat, lon, label.ifEmpty { "Việt Nam" })
                     }
@@ -555,7 +766,7 @@ class MipuLocationWeather(private val context: Context) {
     }
 
     private fun reverseGeocodeVietnamese(lat: Double, lon: Double, fallbackCity: String?): Pair<String, String> {
-        // 1. Native Android Geocoder (modern API 33+ listener + legacy fallback)
+        // 1. Native Android Geocoder (Google Play Services street-level precision on Realme C53 & Redmi Pad 2!)
         try {
             if (Geocoder.isPresent()) {
                 val geo = Geocoder(context, Locale("vi", "VN"))
@@ -574,41 +785,45 @@ class MipuLocationWeather(private val context: Context) {
                     @Suppress("DEPRECATION")
                     firstAddr = geo.getFromLocation(lat, lon, 1)?.firstOrNull()
                 }
-                if (firstAddr != null) {
-                    val a = firstAddr!!
-                    val parts = listOfNotNull(
-                        a.thoroughfare?.takeIf { it.isNotBlank() },
+                val a = firstAddr
+                if (a != null) {
+                    val streetPart = listOfNotNull(
+                        a.subThoroughfare?.takeIf { it.isNotBlank() && it.length <= 12 },
+                        a.thoroughfare?.takeIf { it.isNotBlank() }
+                    ).joinToString(" ").trim()
+                    val parts = dedupeAddressParts(listOfNotNull(
+                        streetPart.takeIf { it.isNotBlank() },
                         a.subLocality?.takeIf { it.isNotBlank() },
                         a.subAdminArea?.takeIf { it.isNotBlank() },
                         a.adminArea?.takeIf { it.isNotBlank() }
-                    ).distinct()
+                    ))
                     val full = parts.joinToString(", ")
-                    val shortCity = listOfNotNull(
+                    val shortCity = dedupeAddressParts(listOfNotNull(
                         a.subAdminArea?.takeIf { it.isNotBlank() },
                         a.adminArea?.takeIf { it.isNotBlank() }
-                    ).distinct().joinToString(", ").ifEmpty { a.locality ?: fallbackCity ?: "Việt Nam" }
+                    )).joinToString(", ").ifEmpty { a.locality ?: fallbackCity ?: "Việt Nam" }
                     if (full.isNotEmpty()) return Pair(full, shortCity)
                 }
             }
         } catch (_: Exception) {}
 
-        // 2. Fast & ISP-friendly BigDataCloud Reverse Geocode (works on every VN Wi-Fi/4G, up-to-date VN wards/provinces!)
+        // 2. BigDataCloud Reverse Geocode (fast, works on every VN ISP, up-to-date VN wards/provinces!)
         run {
             var bConn: HttpURLConnection? = null
             try {
                 val url = URL("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=$lat&longitude=$lon&localityLanguage=vi")
                 val c = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000; readTimeout = 4500
-                    setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
+                    setRequestProperty("User-Agent", "NEXORA-MipuAI/1.9")
                 }
                 bConn = c
                 if (c.responseCode == 200) {
                     val j = JSONObject(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
-                    val parts = listOf(
+                    val parts = dedupeAddressParts(listOf(
                         j.optString("locality", "").trim(),
                         j.optString("city", "").trim(),
                         j.optString("principalSubdivision", "").trim()
-                    ).filter { it.isNotEmpty() }.distinct()
+                    ))
                     if (parts.isNotEmpty()) {
                         val full = parts.joinToString(", ")
                         val shortCity = parts.takeLast(2).joinToString(", ")
@@ -621,26 +836,38 @@ class MipuLocationWeather(private val context: Context) {
             }
         }
 
-        // 3. High-detail Nominatim OpenStreetMap reverse geocode (zoom=18 street/ward precision fallback)
-        var conn: HttpURLConnection? = null
+        // 3. Nominatim OpenStreetMap zoom=18 street-level fallback
+        var nConn: HttpURLConnection? = null
         try {
             val url = URL("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=$lat&lon=$lon&accept-language=vi")
-            conn = (url.openConnection() as HttpURLConnection).apply {
+            val c = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4500; readTimeout = 5000
-                setRequestProperty("User-Agent", "NEXORA-MipuAI/1.8")
+                setRequestProperty("User-Agent", "NEXORA-MipuAI/1.9")
             }
-            if (conn.responseCode == 200) {
-                val j = JSONObject(BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() })
+            nConn = c
+            if (c.responseCode == 200) {
+                val j = JSONObject(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
                 val pair = formatNominatimAddress(j.optJSONObject("address"), fallbackCity ?: "Việt Nam")
                 if (pair.first.isNotEmpty()) return pair
             }
         } catch (_: Exception) {
         } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
+            try { nConn?.disconnect() } catch (_: Exception) {}
         }
 
         val fb = fallbackCity ?: "vị trí hiện tại (${"%.4f".format(lat)}, ${"%.4f".format(lon)})"
         return Pair(fb, fb)
+    }
+
+    private fun formatExactTemp(rawTemp: Double): Pair<String, String> {
+        val rounded1 = (rawTemp * 10.0).roundToInt() / 10.0
+        val whole = rounded1.toInt()
+        val frac = ((rounded1 - whole) * 10.0).roundToInt().let { if (it < 0) -it else it }
+        return if (frac == 0) {
+            Pair("$whole", "$whole độ")
+        } else {
+            Pair("$whole.$frac", "$whole phẩy $frac độ")
+        }
     }
 
     fun fetchWeatherAt(lat: Double, lon: Double, locationLabel: String): WeatherSnapshot? {
@@ -652,17 +879,23 @@ class MipuLocationWeather(private val context: Context) {
                     "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
                     "&timezone=auto&forecast_days=1"
             )
-            conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 6000 }
-            if (conn.responseCode != 200) return null
-            val j = JSONObject(BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() })
+            val c = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 6000 }
+            conn = c
+            if (c.responseCode != 200) return null
+            val j = JSONObject(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() })
             val cur = j.getJSONObject("current")
             val daily = j.optJSONObject("daily")
             val code = cur.optInt("weather_code", 0)
             val (desc, icon) = wmoVi(code)
+            val rawTemp = cur.optDouble("temperature_2m", 0.0)
+            val (tempDisp, tempSpoken) = formatExactTemp(rawTemp)
             return WeatherSnapshot(
                 locationLabel = locationLabel,
-                tempC = cur.optDouble("temperature_2m", 0.0).roundToInt(),
-                feelsLikeC = cur.optDouble("apparent_temperature", cur.optDouble("temperature_2m", 0.0)).roundToInt(),
+                tempC = rawTemp.roundToInt(),
+                tempExactC = (rawTemp * 10.0).roundToInt() / 10.0,
+                tempDisplay = tempDisp,
+                tempSpokenVi = tempSpoken,
+                feelsLikeC = cur.optDouble("apparent_temperature", rawTemp).roundToInt(),
                 humidity = cur.optInt("relative_humidity_2m", 0),
                 windKmh = cur.optDouble("wind_speed_10m", 0.0).roundToInt(),
                 rainChance = daily?.optJSONArray("precipitation_probability_max")?.optInt(0, 0) ?: 0,
@@ -678,21 +911,18 @@ class MipuLocationWeather(private val context: Context) {
         }
     }
 
-    fun refreshLocationAndWeather(forceLocation: Boolean = false, preferGpsOverPin: Boolean = false): Pair<LiveLocation?, WeatherSnapshot?> {
+    fun refreshLocationAndWeather(forceLocation: Boolean = false, preferGpsOverPin: Boolean = true): Pair<LiveLocation?, WeatherSnapshot?> {
         val loc = getCurrentLocation(forceRefresh = forceLocation, preferGpsOverPin = preferGpsOverPin) ?: return Pair(null, null)
         val now = System.currentTimeMillis()
         val prevWx = cachedWeather
-        val wx = if (!forceLocation && prevWx != null && (now - prevWx.first) < 8 * 60_000L && prevWx.second.locationLabel == loc.shortCity) {
+        val wx = if (!forceLocation && prevWx != null && (now - prevWx.first) < 5 * 60_000L && prevWx.second.locationLabel == loc.shortCity) {
             prevWx.second
         } else {
             fetchWeatherAt(loc.lat, loc.lon, loc.shortCity)?.also {
                 cachedWeather = Pair(now, it)
             }
         }
-        if (wx != null) {
-            MipuStateBus.currentWeatherText = "${wx.icon} ${wx.tempC}°C • ${wx.descriptionVi} (Mưa ${wx.rainChance}%)"
-            MipuStateBus.notifyChanged()
-        }
+        publishToStateBus(loc, wx)
         return Pair(loc, wx)
     }
 
@@ -709,15 +939,16 @@ class MipuLocationWeather(private val context: Context) {
         var conn: HttpURLConnection? = null
         try {
             val geoUrl = URL("https://geocoding-api.open-meteo.com/v1/search?name=${URLEncoder.encode(searchCity, "UTF-8")}&count=1&language=vi&format=json")
-            conn = (geoUrl.openConnection() as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 6000 }
-            if (conn.responseCode == 200) {
-                val res = JSONObject(BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }).optJSONArray("results")
+            val c = (geoUrl.openConnection() as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 6000 }
+            conn = c
+            if (c.responseCode == 200) {
+                val res = JSONObject(BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { it.readText() }).optJSONArray("results")
                 if (res != null && res.length() > 0) {
                     val top = res.getJSONObject(0)
                     val lat = top.getDouble("latitude")
                     val lon = top.getDouble("longitude")
                     val name = top.optString("name", cityRaw)
-                    conn.disconnect()
+                    c.disconnect()
                     return fetchWeatherAt(lat, lon, name)
                 }
             }
@@ -732,9 +963,9 @@ class MipuLocationWeather(private val context: Context) {
         val loc = cachedLocation ?: return ""
         val wx = cachedWeather?.second
         return if (wx != null) {
-            "Vị trí hiện tại của chủ nhân: ${loc.displayAddress}. Thời tiết tại đây: ${wx.tempC} độ, ${wx.descriptionVi}, khả năng mưa ${wx.rainChance} phần trăm."
+            "Vị trí hiện tại chính xác của chủ nhân: ${loc.displayAddress}. Nhiệt độ ngay chỗ chủ nhân đang đứng: ${wx.tempSpokenVi} (cảm giác ${wx.feelsLikeC} độ), độ ẩm ${wx.humidity} phần trăm, trời ${wx.descriptionVi}, khả năng mưa ${wx.rainChance} phần trăm."
         } else {
-            "Vị trí hiện tại của chủ nhân: ${loc.displayAddress}."
+            "Vị trí hiện tại chính xác của chủ nhân: ${loc.displayAddress}."
         }
     }
 
