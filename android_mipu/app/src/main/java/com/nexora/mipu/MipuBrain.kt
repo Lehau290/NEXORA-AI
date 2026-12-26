@@ -122,6 +122,13 @@ class MipuBrain(
         "(?:^|[\\s,.;!?])(?:ngừng\\s+lại|ngưng\\s+lại|ngừng\\s+đi|ngưng\\s+đi|ngừng\\s+nói(?:\\s+chuyện)?)(?:\\s+(?:đi|nhé|nha|ạ))*\\s*[.!?]*$",
         RegexOption.IGNORE_CASE
     )
+    private val explicitSearchRequestRegex = Regex(
+        "(?:tìm\\s+(?:cái\\s+này|giúp\\s+tôi|cho\\s+tôi|hộ\\s+tôi|thông\\s+tin|kiếm|hiểu|trên\\s+google|xem)|" +
+        "tìm\\s+.{1,60}\\s+(?:cho\\s+tôi|giúp\\s+tôi|hộ\\s+tôi)|" +
+        "tra\\s+(?:cứu|google|thông\\s+tin|giúp\\s+tôi|cho\\s+tôi|hộ\\s+tôi|xem)|" +
+        "search\\s+)",
+        RegexOption.IGNORE_CASE
+    )
     val endChatRegex = Regex(
         "(?:tạm\\s+biệt|bye|thôi\\s+nhé|thôi\\s+nha|kết\\s+thúc|dừng\\s+nói\\s+chuyện|nghỉ\\s+đi|im\\s+lặng\\s+đi)",
         RegexOption.IGNORE_CASE
@@ -1269,14 +1276,15 @@ class MipuBrain(
 
         val speaker = voicePlayer.createStreamSpeaker()
         val firstAudioTriggered = AtomicBoolean(false)
-        val waitFuture: ScheduledFuture<*> = waitScheduler.schedule({
-            if (firstAudioTriggered.compareAndSet(false, true)) {
-                MipuStateBus.log("⏳ Mipu (>1s): ${MipuVoicePlayer.WAITING_SEARCH_TEXT}")
-                speaker.enqueue(MipuVoicePlayer.WAITING_SEARCH_TEXT)
-            }
-        }, 1000L, TimeUnit.MILLISECONDS)
+        val isExplicitSearch = explicitSearchRequestRegex.containsMatchIn(prompt)
+        if (isExplicitSearch) {
+            firstAudioTriggered.set(true)
+            MipuStateBus.log("🔍 Mipu [Tra cứu]: ${MipuVoicePlayer.WAITING_SEARCH_TEXT}")
+            speaker.enqueue(MipuVoicePlayer.WAITING_SEARCH_TEXT)
+        }
+        val waitFuture: ScheduledFuture<*>? = null
 
-        val needWeb = Regex(
+        val needWeb = isExplicitSearch || Regex(
             "(tin\\s+tức|giá\\s+|hôm\\s+nay|mới\\s+nhất|tỷ\\s+giá|chủ\\s+tịch|thủ\\s+tướng|tổng\\s+bí\\s+thư|tổng\\s+thống|" +
             "bóng\\s+đá|tỉ\\s+số|kết\\s+quả|google|tìm\\s+kiếm|tra\\s+cứu|xổ\\s+số|giá\\s+vàng|giá\\s+xăng|chứng\\s+khoán|năm\\s+202[56])",
             RegexOption.IGNORE_CASE
@@ -1293,6 +1301,7 @@ class MipuBrain(
             append("ĐỘ CHÍNH XÁC TUYỆT ĐỐI: Luôn đưa ra thông tin, kiến thức, số liệu, ngày tháng thật chính xác, bám sát dữ liệu tra cứu nếu có, tuyệt đối không bịa đặt. ")
             append("Dùng giọng điệu thật dễ thương, tươi vui, nhí nhảnh, ngọt ngào và ấm áp (như 'dạ vâng nè', 'nha chủ nhân ơi', 'úi chà', 'cưng ghê', 'hí hí', 'nè', 'nhé', 'á'). ")
             append("TUYỆT ĐỐI KHÔNG nói kiểu khuôn mẫu máy móc như câu nào cũng mở đầu 'Dạ thưa chủ nhân' hay kết thúc bằng 'Chủ nhân có cần em giúp gì thêm không ạ?'. ")
+            append("Khi trò chuyện bình thường, TUYỆT ĐỐI KHÔNG tự nói các câu 'chờ em tra thông tin' hay 'để em tra cứu'. ")
             append("Trả lời THẲNG VÀO TRỌNG TÂM: câu đầu tiên thật ngắn gọn (dưới 15 từ) đưa ngay đáp án chính xác, sau đó mới nối tiếp 1 câu trò chuyện dễ thương và 1 câu hỏi lại; không dùng ký hiệu markdown hay gạch đầu dòng. ")
             append("LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa kể! ")
             append("THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, hãy luôn trả lời: \"$CREATOR_REPLY\"")
@@ -1364,7 +1373,7 @@ class MipuBrain(
                         }
                         val answer = fullAcc.toString().trim()
                         if (answer.isNotEmpty()) {
-                            if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
+                            if (firstAudioTriggered.compareAndSet(false, true)) waitFuture?.cancel(false)
                             if (sentBuf.isNotBlank()) speaker.enqueue(sentBuf.trim())
                             MipuStateBus.log("Mipu [Turbo 0-Server]: $answer")
                             speaker.finish()
@@ -1375,7 +1384,7 @@ class MipuBrain(
                 } catch (_: Exception) {}
             }
         } finally {
-            waitFuture.cancel(false)
+            waitFuture?.cancel(false)
         }
         speaker.finish()
         return null
@@ -1387,7 +1396,7 @@ class MipuBrain(
         firstSentIn: Boolean,
         speaker: MipuVoicePlayer.StreamSpeaker,
         firstAudioTriggered: AtomicBoolean,
-        waitFuture: ScheduledFuture<*>
+        waitFuture: ScheduledFuture<*>?
     ): Pair<String, Boolean> {
         var sentBuf = bufIn
         var firstChunkSent = firstSentIn
@@ -1395,20 +1404,20 @@ class MipuBrain(
             val minLen = if (!firstChunkSent) 12 else 45
             val mEnd = Regex("^([\\s\\S]*?[.!?\\n])(?:\\s+|$)").find(sentBuf)
             if (mEnd != null && mEnd.groupValues[1].trim().length >= minLen) {
-                if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
+                if (firstAudioTriggered.compareAndSet(false, true)) waitFuture?.cancel(false)
                 speaker.enqueue(mEnd.groupValues[1].trim())
                 sentBuf = sentBuf.substring(mEnd.range.last + 1).trimStart()
                 firstChunkSent = true
             } else if (!firstChunkSent && sentBuf.length >= 42) {
                 val mComma = Regex("^([\\s\\S]*?[,;:])(?:\\s+|$)").find(sentBuf)
                 if (mComma != null && mComma.groupValues[1].trim().length >= 20) {
-                    if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
+                    if (firstAudioTriggered.compareAndSet(false, true)) waitFuture?.cancel(false)
                     speaker.enqueue(mComma.groupValues[1].trim())
                     sentBuf = sentBuf.substring(mComma.range.last + 1).trimStart()
                     firstChunkSent = true
                 } else break
             } else if (sentBuf.length >= 190) {
-                if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
+                if (firstAudioTriggered.compareAndSet(false, true)) waitFuture?.cancel(false)
                 val cut = sentBuf.lastIndexOf(' ', 190).let { if (it < 55) 190 else it }
                 speaker.enqueue(sentBuf.substring(0, cut).trim())
                 sentBuf = sentBuf.substring(cut).trimStart()
@@ -1424,12 +1433,12 @@ class MipuBrain(
         var firstChunkSent = false
         val speaker = voicePlayer.createStreamSpeaker()
         val firstAudioTriggered = AtomicBoolean(false)
-        val waitFuture: ScheduledFuture<*> = waitScheduler.schedule({
-            if (firstAudioTriggered.compareAndSet(false, true)) {
-                MipuStateBus.log("⏳ Mipu (>1s): ${MipuVoicePlayer.WAITING_SEARCH_TEXT}")
-                speaker.enqueue(MipuVoicePlayer.WAITING_SEARCH_TEXT)
-            }
-        }, 1000L, TimeUnit.MILLISECONDS)
+        if (explicitSearchRequestRegex.containsMatchIn(prompt)) {
+            firstAudioTriggered.set(true)
+            MipuStateBus.log("🔍 Mipu [Tra cứu]: ${MipuVoicePlayer.WAITING_SEARCH_TEXT}")
+            speaker.enqueue(MipuVoicePlayer.WAITING_SEARCH_TEXT)
+        }
+        val waitFuture: ScheduledFuture<*>? = null
 
         val payload = JSONObject().apply {
             put("message", prompt)
@@ -1498,8 +1507,8 @@ class MipuBrain(
             }
         }
 
-        if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
-        else waitFuture.cancel(false)
+        if (firstAudioTriggered.compareAndSet(false, true)) waitFuture?.cancel(false)
+        else waitFuture?.cancel(false)
         val answer = fullAcc.toString().trim().ifEmpty {
             fetchDirectZeroServerFallback(prompt)
         }
