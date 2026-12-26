@@ -1,4 +1,5 @@
 import asyncio
+import array
 import base64
 import io
 import json
@@ -44,9 +45,9 @@ def _cache_set(store: OrderedDict, key: str, value, max_size: int = 64):
         store.popitem(last=False)
 
 VOICE_PRESETS = {
-    "cute_vi": {"engine": "gemini_sweet", "voice": "Leda", "tl": "vi"},
-    "sweet_vi": {"engine": "gemini_sweet", "voice": "Leda", "tl": "vi"},
-    "hoaimy_vi": {"engine": "edge", "voice": "vi-VN-HoaiMyNeural", "rate": "-3%", "pitch": "+8Hz", "tl": "vi"},
+    "cute_vi": {"engine": "gemini_sweet", "voice": "Zephyr", "tl": "vi"},
+    "sweet_vi": {"engine": "gemini_sweet", "voice": "Zephyr", "tl": "vi"},
+    "hoaimy_vi": {"engine": "edge", "voice": "vi-VN-HoaiMyNeural", "rate": "+2%", "pitch": "+14Hz", "tl": "vi"},
     "cute_en": {"engine": "google", "tl": "en"},
 }
 
@@ -264,18 +265,42 @@ def _synthesize_google_female_tts(text: str, tl: str = "vi") -> bytes:
     return data
 
 
-def _pcm24k_to_wav(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
+def _resample_cute_pcm16(pcm_bytes: bytes, factor: float = 1.055) -> bytes:
+    """Gentle +5.5% bright youthful cute sparkle resample -> standard 24kHz PCM (100% hardware-safe!)."""
+    if not pcm_bytes or abs(factor - 1.0) < 0.005:
+        return pcm_bytes
+    src = array.array("h")
+    src.frombytes(pcm_bytes[: len(pcm_bytes) - (len(pcm_bytes) % 2)])
+    n_in = len(src)
+    if n_in < 4:
+        return pcm_bytes
+    n_out = max(2, int(n_in / factor))
+    out = array.array("h", [0]) * n_out
+    max_idx = n_in - 1
+    for i in range(n_out):
+        pos = i * factor
+        idx = int(pos)
+        if idx >= max_idx:
+            out[i] = src[max_idx]
+        else:
+            frac = pos - idx
+            out[i] = int(src[idx] + (src[idx + 1] - src[idx]) * frac)
+    return out.tobytes()
+
+
+def _pcm24k_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, cute_factor: float = 1.055) -> bytes:
+    processed = _resample_cute_pcm16(pcm_bytes, factor=cute_factor)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
-        wf.writeframes(pcm_bytes)
+        wf.writeframes(processed)
     return buf.getvalue()
 
 
-def _synthesize_gemini_sweet_tts(text: str, voice_name: str = "Leda", api_key: str = "") -> bytes:
-    """Studio-grade ultra-sweet, soft, affectionate Vietnamese female voice (Gemini 2.5 Native 24kHz HD WAV)."""
+def _synthesize_gemini_sweet_tts(text: str, voice_name: str = "Zephyr", api_key: str = "") -> bytes:
+    """Studio-grade super-cute, bright, bubbly, sweet Vietnamese girl voice (Gemini 2.5 Native Zephyr 24kHz HD WAV)."""
     clean = (text or "").strip()
     if not clean:
         return b""
@@ -283,12 +308,12 @@ def _synthesize_gemini_sweet_tts(text: str, voice_name: str = "Leda", api_key: s
     if not key:
         return b""
 
-    cache_key = f"gemini_sweet_v3:{voice_name}:{clean}"
+    cache_key = f"gemini_cute_v4:{voice_name}:{clean}"
     cached = _cache_get(_TTS_CACHE, cache_key, ttl=3600.0)
     if cached:
         return cached
 
-    prompt = f"Say in a very sweet, soft, gentle, affectionate young Vietnamese female voice: {clean[:380]}"
+    prompt = f"Say in a super cute, bright, bubbly, playful, sweet smiling young Vietnamese girl voice: {clean[:380]}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -315,7 +340,7 @@ def _synthesize_gemini_sweet_tts(text: str, voice_name: str = "Leda", api_key: s
                 if b64:
                     pcm = base64.b64decode(b64)
                     if len(pcm) >= 1600:
-                        wav_bytes = _pcm24k_to_wav(pcm, sample_rate=24000)
+                        wav_bytes = _pcm24k_to_wav(pcm, sample_rate=24000, cute_factor=1.055)
                         if len(clean) <= 260:
                             _cache_set(_TTS_CACHE, cache_key, wav_bytes, max_size=64)
                         return wav_bytes
@@ -343,9 +368,9 @@ def synthesize_cute_female_voice():
     audio_bytes = b""
     mime = "audio/mpeg"
 
-    # Tier 1: Gemini 2.5 Native Expressive Sweet Female Voice (Leda 24kHz HD WAV!)
+    # Tier 1: Gemini 2.5 Native Expressive Cute Female Voice (Zephyr 24kHz HD WAV!)
     if preset.get("engine") == "gemini_sweet":
-        audio_bytes = _synthesize_gemini_sweet_tts(text, voice_name=preset.get("voice", "Leda"))
+        audio_bytes = _synthesize_gemini_sweet_tts(text, voice_name=preset.get("voice", "Zephyr"))
         if audio_bytes:
             mime = "audio/wav"
 
@@ -740,14 +765,14 @@ def mipu_mobile_chat():
 
     loc_bit = f"{location_context} " if location_context else ""
     sys_prompt = (
-        f"Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu ngọt ngào, dịu dàng, ân cần, nói chuyện tự nhiên êm ái y như người thật đang tâm sự cùng chủ nhân trên {device_name}. "
+        f"Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu dễ thương, cute, nhí nhảnh, ngọt ngào và đáng yêu y như người thật đang tâm sự cùng chủ nhân trên {device_name}. "
         f"Thời gian hiện tại ở Việt Nam là {now_str}. {loc_bit}"
-        "PHONG CÁCH NGỌT NGÀO, MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: "
+        "PHONG CÁCH SIÊU CUTE, NGỌT NGÀO & CHỦ ĐỘNG HỎI LẠI: "
         "Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch hội thoại liền trước. "
-        "Dùng giọng điệu thật ngọt ngào, nhẹ nhàng, ấm áp và giàu yêu thương (như 'dạ vâng nè', 'nha chủ nhân', 'thương quá', 'nè', 'nhé', 'á'). "
+        "Dùng giọng điệu thật dễ thương, tươi vui, nhí nhảnh, ngọt ngào và ấm áp (như 'dạ vâng nè', 'nha chủ nhân ơi', 'úi chà', 'cưng ghê', 'hí hí', 'nè', 'nhé', 'á'). "
         "TUYỆT ĐỐI KHÔNG nói kiểu máy móc hay lặp lại khuôn mẫu như lúc nào cũng mở đầu 'Dạ thưa chủ nhân' hay câu nào cũng kết thúc 'Chủ nhân cần em giúp gì thêm không ạ?'. "
         "Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, KHÔNG dùng markdown hay gạch đầu dòng. "
-        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật ngọt ngào, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói để hai bên trò chuyện qua lại thật vui! "
+        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói để hai bên trò chuyện qua lại thật vui! "
         f"THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, hãy luôn trả lời: \"{_MIPU_CREATOR_REPLY}\""
     )
     if web_ctx:

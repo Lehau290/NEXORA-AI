@@ -81,7 +81,7 @@ CREATOR_QUERY_RE = re.compile(
     re.I,
 )
 GREETING_MP3 = CACHE_DIR / "greeting_da_chu_nhan.mp3"
-GREETING_SWEET_WAV = CACHE_DIR / "greeting_sweet_leda_v3.wav"
+GREETING_SWEET_WAV = CACHE_DIR / "greeting_cute_zephyr_v4.wav"
 
 SAMPLE_RATE = 16000
 BLOCK_DURATION = 0.1  # 100ms chunks
@@ -155,8 +155,8 @@ def _mci(cmd: str) -> str:
     return buf.value
 
 
-def play_mp3_file(mp3_path: Path, cute_speed: int = 1045):
-    """Play MP3 natively on Windows via winmm MCI with gentle warm female cadence."""
+def play_mp3_file(mp3_path: Path, cute_speed: int = 1075):
+    """Play MP3 natively on Windows via winmm MCI with bright cute female cadence."""
     alias = f"nexora_{int(time.time() * 1000) % 100000}"
     path_str = str(mp3_path.resolve())
     try:
@@ -194,7 +194,7 @@ def play_audio_file(audio_path: Path):
     if audio_path.suffix.lower() == ".wav":
         play_wav_file(audio_path)
     else:
-        play_mp3_file(audio_path, cute_speed=1045)
+        play_mp3_file(audio_path, cute_speed=1075)
 
 
 def clean_text_for_speech(text: str) -> str:
@@ -221,7 +221,7 @@ def _cached_mp3_path(text: str) -> Path:
 
 def _cached_sweet_wav_path(text: str) -> Path:
     digest = hashlib.md5(text.encode("utf-8")).hexdigest()[:16]
-    return CACHE_DIR / f"sweet_v3_{digest}.wav"
+    return CACHE_DIR / f"cute_v4_{digest}.wav"
 
 
 _TTS_EXECUTOR = ThreadPoolExecutor(max_workers=2)
@@ -260,19 +260,19 @@ def _fetch_tts_to_file(sentence: str) -> tuple[Path | None, bool]:
     if not clean:
         return None, False
 
-    # Tier 1: Ultra-sweet Gemini 2.5 Native Female Voice (Leda 24kHz HD WAV, cached for 0ms replays!)
+    # Tier 1: Super-cute Gemini 2.5 Native Female Voice (Zephyr 24kHz HD WAV, cached for 0ms replays!)
     if len(clean) <= 180:
         cached_wav = _cached_sweet_wav_path(clean)
         if cached_wav.exists() and cached_wav.stat().st_size > 2000:
             return cached_wav, False
-        wav_bytes = _synthesize_gemini_sweet_tts(clean, voice_name="Leda")
+        wav_bytes = _synthesize_gemini_sweet_tts(clean, voice_name="Zephyr")
         if wav_bytes and len(wav_bytes) > 2000:
             cached_wav.write_bytes(wav_bytes)
             return cached_wav, False
     else:
-        wav_bytes = _synthesize_gemini_sweet_tts(clean[:360], voice_name="Leda")
+        wav_bytes = _synthesize_gemini_sweet_tts(clean[:360], voice_name="Zephyr")
         if wav_bytes and len(wav_bytes) > 2000:
-            tmp_wav = CACHE_DIR / f"stream_sweet_{int(time.time() * 1000)}_{threading.get_ident()}.wav"
+            tmp_wav = CACHE_DIR / f"stream_cute_{int(time.time() * 1000)}_{threading.get_ident()}.wav"
             tmp_wav.write_bytes(wav_bytes)
             return tmp_wav, True
 
@@ -348,7 +348,7 @@ def speak_female(text: str, use_cached_greeting: bool = False):
             play_wav_file(GREETING_SWEET_WAV)
             return
         if GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000:
-            play_mp3_file(GREETING_MP3, cute_speed=1045)
+            play_mp3_file(GREETING_MP3, cute_speed=1075)
             return
 
     try:
@@ -379,12 +379,12 @@ def preload_greeting():
     if not (GREETING_SWEET_WAV.exists() and GREETING_SWEET_WAV.stat().st_size > 2000):
         def _dl_sweet_greeting():
             try:
-                wav = _synthesize_gemini_sweet_tts(GREETING_TEXT, voice_name="Leda")
+                wav = _synthesize_gemini_sweet_tts(GREETING_TEXT, voice_name="Zephyr")
                 if wav and len(wav) > 2000:
                     GREETING_SWEET_WAV.write_bytes(wav)
-                    log(f"Đã tải sẵn giọng chào ngọt ngào HD Leda ({len(wav)} bytes).")
+                    log(f"Đã tải sẵn giọng chào siêu dễ thương HD Zephyr ({len(wav)} bytes).")
             except Exception as e:
-                log(f"Chưa preload được giọng chào ngọt ngào: {e}")
+                log(f"Chưa preload được giọng chào cute: {e}")
         threading.Thread(target=_dl_sweet_greeting, daemon=True).start()
 
     if not (GREETING_MP3.exists() and GREETING_MP3.stat().st_size > 1000):
@@ -1431,15 +1431,15 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         pass
 
     sys_prompt = (
-        "Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu ngọt ngào, dịu dàng, ân cần, nói chuyện tự nhiên êm ái y như người thật đang tâm sự trực tiếp cùng chủ nhân. "
+        "Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu dễ thương, cute, nhí nhảnh, ngọt ngào và đáng yêu y như người thật đang tâm sự trực tiếp cùng chủ nhân. "
         f"Thời gian hiện tại là {_now_str}. {_loc_ctx}"
-        "PHONG CÁCH NGỌT NGÀO, MƯỢT MÀ & CHỦ ĐỘNG HỎI LẠI: "
+        "PHONG CÁCH SIÊU CUTE, NGỌT NGÀO & CHỦ ĐỘNG HỎI LẠI: "
         "Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch câu chuyện liền trước. "
-        "Dùng giọng điệu thật ngọt ngào, nhẹ nhàng, ấm áp và giàu yêu thương (như 'dạ vâng nè', 'nha chủ nhân', 'thương quá', 'nè', 'nhé', 'á', 'ừm'). "
+        "Dùng giọng điệu thật dễ thương, tươi vui, nhí nhảnh, ngọt ngào và ấm áp (như 'dạ vâng nè', 'nha chủ nhân ơi', 'úi chà', 'cưng ghê', 'hí hí', 'nè', 'nhé', 'á'). "
         "TUYỆT ĐỐI KHÔNG nói kiểu máy móc, sáo rỗng hay lặp đi lặp lại khuôn mẫu như lúc nào cũng mở đầu bằng 'Dạ thưa chủ nhân' "
         "hay câu nào cũng kết thúc bằng 'Chủ nhân cần em giúp gì thêm không ạ?'. "
         "Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, KHÔNG dùng tiêu đề, danh sách gạch đầu dòng hay ký hiệu markdown. "
-        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật ngọt ngào, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói "
+        "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói "
         "(hoặc chủ động gợi chuyện vui nếu chủ nhân bảo 'hỏi tôi đi' / 'nói chuyện đi') để hai bên trò chuyện qua lại thật tự nhiên! "
         "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
         "hãy luôn trả lời: \"Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006.\" "

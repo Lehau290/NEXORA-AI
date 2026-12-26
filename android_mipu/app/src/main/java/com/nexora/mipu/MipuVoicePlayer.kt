@@ -52,7 +52,7 @@ class MipuVoicePlayer(private val context: Context) {
     }
 
     private val ttsPool = Executors.newFixedThreadPool(2)
-    private val cacheDir = File(context.cacheDir, "mipu_tts_sweet_v3").apply { mkdirs() }
+    private val cacheDir = File(context.cacheDir, "mipu_tts_cute_v4").apply { mkdirs() }
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     @Volatile private var activePlayer: MediaPlayer? = null
     @Volatile private var activeTrack: AudioTrack? = null
@@ -80,9 +80,9 @@ class MipuVoicePlayer(private val context: Context) {
                     val tts = androidTts ?: return@TextToSpeech
                     val vi = Locale("vi", "VN")
                     tts.language = vi
-                    // Sweet gentle youthful female cadence
-                    tts.setPitch(1.12f)
-                    tts.setSpeechRate(0.95f)
+                    // Extra cute bright youthful female cadence
+                    tts.setPitch(1.22f)
+                    tts.setSpeechRate(1.03f)
                     try {
                         val voices = tts.voices
                         val femaleVi = voices?.firstOrNull { v ->
@@ -151,8 +151,39 @@ class MipuVoicePlayer(private val context: Context) {
             .trim()
     }
 
+    /** Gentle +5.5% bright youthful cute sparkle resample -> standard 24kHz PCM (100% hardware-safe!). */
+    private fun resampleCutePcm16(pcm: ByteArray, factor: Float = 1.055f): ByteArray {
+        val nIn = pcm.size / 2
+        if (nIn < 4 || factor <= 1.005f) return pcm
+        val nOut = (nIn / factor).toInt().coerceAtLeast(2)
+        val out = ByteArray(nOut * 2)
+        val maxIdx = nIn - 1
+        for (i in 0 until nOut) {
+            val pos = i * factor
+            val idx = pos.toInt()
+            val sample: Int = if (idx >= maxIdx) {
+                val lo = pcm[maxIdx * 2].toInt() and 0xFF
+                val hi = pcm[maxIdx * 2 + 1].toInt()
+                ((hi shl 8) or lo).toShort().toInt()
+            } else {
+                val lo0 = pcm[idx * 2].toInt() and 0xFF
+                val hi0 = pcm[idx * 2 + 1].toInt()
+                val s0 = ((hi0 shl 8) or lo0).toShort().toInt()
+                val lo1 = pcm[(idx + 1) * 2].toInt() and 0xFF
+                val hi1 = pcm[(idx + 1) * 2 + 1].toInt()
+                val s1 = ((hi1 shl 8) or lo1).toShort().toInt()
+                val frac = pos - idx
+                (s0 + (s1 - s0) * frac).toInt()
+            }
+            out[i * 2] = (sample and 0xFF).toByte()
+            out[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
     private fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int = GEMINI_TTS_SAMPLE_RATE): ByteArray {
-        val totalDataLen = pcm.size + 36
+        val cutePcm = resampleCutePcm16(pcm, 1.055f)
+        val totalDataLen = cutePcm.size + 36
         val byteRate = sampleRate * 2
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray(Charsets.US_ASCII))
@@ -167,19 +198,19 @@ class MipuVoicePlayer(private val context: Context) {
             putShort(2) // Block align
             putShort(16) // Bits per sample
             put("data".toByteArray(Charsets.US_ASCII))
-            putInt(pcm.size)
+            putInt(cutePcm.size)
         }.array()
-        val out = ByteArrayOutputStream(44 + pcm.size)
+        val out = ByteArrayOutputStream(44 + cutePcm.size)
         out.write(header)
-        out.write(pcm)
+        out.write(cutePcm)
         return out.toByteArray()
     }
 
-    /** Tier 1: Direct Phone -> Gemini 2.5 Native Expressive Sweet Female Voice (Leda 24kHz HD WAV, 0-Server!). */
+    /** Tier 1: Direct Phone -> Gemini 2.5 Native Expressive Super-Cute Female Voice (Zephyr 24kHz HD WAV, 0-Server!). */
     private fun downloadGeminiSweetWav(clean: String, apiKey: String, targetWav: File): Boolean {
         var conn: HttpURLConnection? = null
         return try {
-            val prompt = "Say in a very sweet, soft, gentle, affectionate young Vietnamese female voice: ${clean.take(360)}"
+            val prompt = "Say in a super cute, bright, bubbly, playful, sweet smiling young Vietnamese girl voice: ${clean.take(360)}"
             val payload = JSONObject().apply {
                 put("contents", JSONArray().put(
                     JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
@@ -188,7 +219,7 @@ class MipuVoicePlayer(private val context: Context) {
                     put("responseModalities", JSONArray().put("AUDIO"))
                     put("speechConfig", JSONObject().put(
                         "voiceConfig",
-                        JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Leda"))
+                        JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Zephyr"))
                     ))
                 })
             }.toString()
@@ -444,8 +475,8 @@ class MipuVoicePlayer(private val context: Context) {
             mp.start()
             if (applySweetPitch) {
                 try {
-                    // Sweet gentle youthful tone (+7% pitch) + soft unhurried cadence (0.96x speed)
-                    mp.playbackParams = PlaybackParams().setPitch(1.07f).setSpeed(0.96f)
+                    // Super-cute lively bright youthful tone (+13% pitch) + cheerful cadence (1.03x speed)
+                    mp.playbackParams = PlaybackParams().setPitch(1.13f).setSpeed(1.03f)
                 } catch (_: Exception) {}
             }
             latch.await(25, TimeUnit.SECONDS)
