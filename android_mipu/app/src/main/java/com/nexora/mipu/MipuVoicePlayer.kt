@@ -40,6 +40,7 @@ class MipuVoicePlayer(private val context: Context) {
 
     companion object {
         const val GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
+        const val WAITING_SEARCH_TEXT = "Chủ nhân chờ em chút, em đang tra thông tin ạ!"
         private const val CLOUD_TTS_URL = "https://nexora-ai-sprb.onrender.com/api/siri/tts"
         // Mathematically matches Windows MCI speed=1075 & Web preservesPitch=false playbackRate=1.075!
         private const val UNIFIED_CUTE_PITCH = 1.075f
@@ -117,6 +118,7 @@ class MipuVoicePlayer(private val context: Context) {
         ttsPool.submit {
             val phrases = listOf(
                 GREETING_TEXT,
+                WAITING_SEARCH_TEXT,
                 "Dạ, em Mipu tạm nghỉ chờ chủ nhân nhé! Khi nào cần chủ nhân cứ gọi Hey Mipu ạ.",
                 "Dạ em đã tăng âm lượng lên cho chủ nhân rồi ạ.",
                 "Dạ em đã giảm âm lượng xuống cho chủ nhân rồi ạ.",

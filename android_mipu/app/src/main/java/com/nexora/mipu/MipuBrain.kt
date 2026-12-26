@@ -11,6 +11,10 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Calendar
 import java.util.TimeZone
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -37,6 +41,8 @@ class MipuBrain(
     }
 
     private var replyCounter = 0
+    @Volatile private var activeMessengerTarget: String? = null
+    private val waitScheduler = Executors.newSingleThreadScheduledExecutor()
 
     private fun pickNatural(vararg options: String): String {
         replyCounter++
@@ -92,6 +98,8 @@ class MipuBrain(
         "^\\s*(?:(?:hãy|giúp\\s+tôi|cho\\s+tôi|em\\s+ơi)\\s+)*" +
         "(?:bật\\s+đèn\\s+pin|tắt\\s+đèn\\s+pin|" +
         "về\\s+màn\\s+hình\\s+chính|chụp\\s+(?:ảnh\\s+)?màn\\s+hình|khóa\\s+màn\\s+hình|quay\\s+lại|" +
+        "(?:thả\\s+tim|tim\\s+bài|tim\\s+video|tim\\s+facebook|tim\\s+instagram|tim\\s+tik\\s*tok|lưu\\s+bài(?:\\s+viết)?|lưu\\s+yêu\\s+thích|lưu\\s+video|lướt\\s+tiếp|video\\s+tiếp\\s+theo).*|" +
+        "(?:vào\\s+|mở\\s+)?messenger\\s+nhắn.*|nhắn\\s+(?:tin\\s+)?messenger.*|" +
         "(?:cập\\s+nhật\\s+)?vị\\s+trí(?:\\s+hiện\\s+tại)?|tôi\\s+đang\\s+ở\\s+đâu|" +
         "nhiệt\\s+độ(?:\\s+(?:hiện\\s+tại|bây\\s+giờ|chỗ\\s+tôi(?:\\s+đang\\s+đứng)?|ở\\s+đây))?|bao\\s+nhiêu\\s+độ|" +
         "thời\\s+tiết(?:\\s+hôm\\s+nay|\\s+hiện\\s+tại)?|" +
@@ -260,11 +268,13 @@ class MipuBrain(
 
         // 2.7 Hands-free Global Phone Actions via MipuAutoOpenService (Home, Back, Screenshot, Lock Screen, Notifications)
         if (Regex("(về\\s+màn\\s+hình\\s+chính|ra\\s+màn\\s+hình\\s+chính)").containsMatchIn(low)) {
+            activeMessengerTarget = null
             val ok = MipuAutoOpenService.goHome()
             val rep = if (ok) "Dạ em đã đưa về màn hình chính rồi ạ!" else "Chủ nhân bấm nút Cấp Đủ Quyền Tự Động trong Mipu AI và bật Trợ năng Mipu để em về màn hình chính tự động nhé!"
             recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
         }
         if (Regex("^\\s*(?:quay\\s+lại|trở\\s+lại)\\s*$").containsMatchIn(low)) {
+            activeMessengerTarget = null
             val ok = MipuAutoOpenService.goBack()
             val rep = if (ok) "Dạ em đã quay lại trang trước ạ." else "Chủ nhân bật Trợ năng Mipu để em thao tác quay lại tự động nhé!"
             recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
@@ -275,9 +285,109 @@ class MipuBrain(
             recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, false)
         }
         if (Regex("(khóa\\s+màn\\s+hình|tắt\\s+màn\\s+hình)").containsMatchIn(low)) {
+            activeMessengerTarget = null
             val ok = MipuAutoOpenService.lockScreen()
             val rep = if (ok) "Dạ em khóa màn hình ngay cho chủ nhân ạ." else "Chủ nhân bật Trợ năng Mipu trong mục Cấp Đủ Quyền để em khóa màn hình tự động nhé!"
             recordTurn(raw, rep); voicePlayer.speakBlocking(rep); return Pair(rep, ok)
+        }
+
+        // 2.72 Stop Messenger Dictation Mode ("dừng nhắn tin", "thôi không nhắn nữa", "thoát nhắn tin")
+        if (activeMessengerTarget != null && Regex("(dừng\\s+nhắn\\s+tin|thôi\\s+không\\s+nhắn|thoát\\s+nhắn\\s+tin|nhắn\\s+xong\\s+rồi)").containsMatchIn(low)) {
+            val who = activeMessengerTarget
+            activeMessengerTarget = null
+            val rep = "Dạ vâng nè, em đã thoát chế độ nhắn tin cho $who rồi ạ! Chủ nhân muốn làm gì tiếp theo không nè?"
+            recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Messenger]: Đã thoát chế độ nhắn tin"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+        }
+
+        // 2.73 Auto Messenger Messaging — One-shot OR Two-step Continuous Dictation!
+        val msgOneShotM = Regex(
+            "(?:(?:vào|mở)\\s+messenger\\s+)?(?:nhắn\\s+tin|nhắn|gửi\\s+tin\\s+nhắn|gửi\\s+tin)(?:\\s+(?:trên|qua|bằng|ở)?\\s*messenger)?\\s+(?:cho|với|tới|đến)\\s+([^:,]+?)\\s+(?:là|rằng|nội\\s+dung(?:\\s+là)?|bảo|nói(?:\\s+là)?)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(norm)
+        if (msgOneShotM != null && (low.contains("messenger") || low.contains("nhắn tin") || low.contains("nhắn cho") || low.contains("nhắn với"))) {
+            val recipient = msgOneShotM.groupValues[1].replace(Regex("\\s+(?:trên|qua|ở)\\s+messenger$", RegexOption.IGNORE_CASE), "").trim(' ', '.', ',', '!', '?')
+            val textBody = msgOneShotM.groupValues[2].trim()
+            if (recipient.isNotEmpty() && textBody.isNotEmpty()) {
+                val res = MipuAutoOpenService.openMessengerAndSend(recipient, textBody)
+                if (res.ok) activeMessengerTarget = recipient
+                val rep = if (res.ok) {
+                    "Em đã gửi cho $recipient tin nhắn \"$textBody\" rồi nè! Chủ nhân muốn nhắn tiếp gì nữa cứ đọc thẳng ra nhé."
+                } else {
+                    res.message
+                }
+                recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Messenger -> $recipient]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            }
+        }
+
+        val msgOpenChatM = Regex(
+            "(?:(?:vào|mở)\\s+messenger\\s+(?:để\\s+)?(?:nhắn(?:\\s+tin)?|nói\\s+chuyện|chat)\\s+(?:cho|với|tới|đến)|(?:nhắn(?:\\s+tin)?|chat)\\s+(?:trên\\s+|qua\\s+|ở\\s+)?messenger\\s+(?:cho|với|tới|đến))\\s+(.{1,40})$",
+            RegexOption.IGNORE_CASE
+        ).find(norm)
+        if (msgOpenChatM != null) {
+            val recipient = msgOpenChatM.groupValues[1].trim(' ', '.', ',', '!', '?')
+            if (recipient.isNotEmpty()) {
+                val res = MipuAutoOpenService.openMessengerAndSelectContact(recipient)
+                if (res.ok) activeMessengerTarget = recipient
+                val rep = if (res.ok) {
+                    "Em đã vào Messenger mở khung chat với $recipient rồi nè! Chủ nhân muốn nhắn gì cứ nói, em gõ gửi y hệt lời chủ nhân luôn nha!"
+                } else {
+                    res.message
+                }
+                recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Messenger]: $rep"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            }
+        }
+
+        val currentMsgTarget = activeMessengerTarget
+        val fgPkgNow = MipuAutoOpenService.getCurrentForegroundPackage().lowercase()
+        val inMessengerFg = fgPkgNow.contains("facebook.orca") || fgPkgNow.contains("facebook.mlite")
+        if (currentMsgTarget != null && inMessengerFg &&
+            !Regex("^(?:tạm\\s+biệt|bye|thời\\s+tiết|mấy\\s+giờ|nhiệt\\s+độ|tôi\\s+đang\\s+ở\\s+đâu|thả\\s+tim|lưu\\s+bài|mở\\s+)").containsMatchIn(low)
+        ) {
+            val dictated = norm.replace(Regex("^(?:nhắn\\s+tiếp(?:\\s+là)?|nhắn\\s+là|gửi\\s+là|nhắn|gửi)\\s+", RegexOption.IGNORE_CASE), "").trim()
+            if (dictated.isNotEmpty()) {
+                val res = MipuAutoOpenService.typeAndSendInCurrentMessenger(dictated)
+                val rep = if (res.ok) {
+                    pickNatural(
+                        "Đã gửi cho $currentMsgTarget rồi nè! Chủ nhân muốn nhắn tiếp gì nữa không?",
+                        "Em gửi nguyên văn \"$dictated\" rồi nha! Còn muốn nhắn thêm gì nữa không chủ nhân?"
+                    )
+                } else {
+                    res.message
+                }
+                recordTurn(raw, rep); MipuStateBus.log("💬 Mipu [Nhắn tiếp -> $currentMsgTarget]: $dictated"); voicePlayer.speakBlocking(rep); return Pair(rep, false)
+            }
+        } else if (currentMsgTarget != null && !inMessengerFg) {
+            activeMessengerTarget = null
+        }
+
+        // 2.74 Auto Heart / Like on Facebook, Instagram, TikTok
+        if (Regex("(thả\\s+tim|tim\\s+bài|tim\\s+video|tim\\s+(?:trên\\s+)?(?:facebook|fb|instagram|insta|ig|tik\\s*tok|tích\\s+tốc)|bấm\\s+tim|nhấn\\s+tim|thích\\s+bài(?:\\s+viết)?|thích\\s+video)").containsMatchIn(low)) {
+            val targetApp = when {
+                Regex("(facebook|\\bfb\\b)").containsMatchIn(low) -> "facebook"
+                Regex("(instagram|insta|\\big\\b)").containsMatchIn(low) -> "instagram"
+                Regex("(tik\\s*tok|tích\\s+tốc|tít\\s+tốc)").containsMatchIn(low) -> "tiktok"
+                else -> null
+            }
+            val res = MipuAutoOpenService.heartCurrentOrApp(targetApp)
+            recordTurn(raw, res.message); MipuStateBus.log("❤️ Mipu [Thả tim]: ${res.message}"); voicePlayer.speakBlocking(res.message); return Pair(res.message, false)
+        }
+
+        // 2.75 Auto Save Post / Save Favorite on Facebook, Instagram, TikTok
+        if (Regex("(lưu\\s+bài(?:\\s+viết)?|lưu\\s+yêu\\s+thích|lưu\\s+video|thêm\\s+vào\\s+yêu\\s+thích|lưu\\s+(?:trên\\s+)?(?:facebook|fb|instagram|insta|ig|tik\\s*tok|tích\\s+tốc))").containsMatchIn(low)) {
+            val targetApp = when {
+                Regex("(facebook|\\bfb\\b)").containsMatchIn(low) -> "facebook"
+                Regex("(instagram|insta|\\big\\b)").containsMatchIn(low) -> "instagram"
+                Regex("(tik\\s*tok|tích\\s+tốc|tít\\s+tốc)").containsMatchIn(low) -> "tiktok"
+                else -> null
+            }
+            val res = MipuAutoOpenService.saveCurrentOrApp(targetApp)
+            recordTurn(raw, res.message); MipuStateBus.log("🔖 Mipu [Lưu bài]: ${res.message}"); voicePlayer.speakBlocking(res.message); return Pair(res.message, false)
+        }
+
+        // 2.76 Hands-Free Scroll Feed
+        if (Regex("^(?:lướt\\s+tiếp|lướt\\s+xuống|kéo\\s+xuống|video\\s+tiếp\\s+theo|qua\\s+video\\s+khác|bài\\s+tiếp\\s+theo)$").containsMatchIn(low)) {
+            val res = MipuAutoOpenService.scrollFeedNext()
+            recordTurn(raw, res.message); MipuStateBus.log("📱 Mipu [Lướt]: ${res.message}"); voicePlayer.speakBlocking(res.message); return Pair(res.message, false)
         }
 
         // 2.8 Pin/Set Exact Current Location by Voice ("Tôi đang ở Biên Hòa", "Lưu vị trí tôi ở Quận 7", "Định vị GPS lại")
@@ -645,13 +755,26 @@ class MipuBrain(
         return "Dạ hiện server AI đang khởi động lại một chút, chủ nhân chờ vài giây rồi hỏi lại hoặc nhập API Key trực tiếp trong Mipu AI để chạy không cần server nhé!"
     }
 
-    /** Direct Phone -> Google Gemini SSE API (100% ZERO NEXORA server dependency!). */
+    /** Direct Phone -> Google Gemini SSE API (0.5s target TTFA + automatic 1.0s "Chủ nhân chờ em chút..." watchdog!). */
     private fun streamDirectGeminiAndSpeak(prompt: String, apiKey: String): String? {
         val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
         val days = arrayOf("Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy")
         val nowStr = "${cal.get(Calendar.HOUR_OF_DAY)} giờ ${"%02d".format(cal.get(Calendar.MINUTE))} phút, ${days[cal.get(Calendar.DAY_OF_WEEK) - 1]} ngày ${cal.get(Calendar.DAY_OF_MONTH)} tháng ${cal.get(Calendar.MONTH) + 1} năm ${cal.get(Calendar.YEAR)}"
 
-        val needWeb = Regex("(tin tức|giá |hôm nay|mới nhất|tỷ giá|chủ tịch|thủ tướng|tổng bí thư|bóng đá|google|tìm kiếm|xổ số)", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
+        val speaker = voicePlayer.createStreamSpeaker()
+        val firstAudioTriggered = AtomicBoolean(false)
+        val waitFuture: ScheduledFuture<*> = waitScheduler.schedule({
+            if (firstAudioTriggered.compareAndSet(false, true)) {
+                MipuStateBus.log("⏳ Mipu (>1s): ${MipuVoicePlayer.WAITING_SEARCH_TEXT}")
+                speaker.enqueue(MipuVoicePlayer.WAITING_SEARCH_TEXT)
+            }
+        }, 1000L, TimeUnit.MILLISECONDS)
+
+        val needWeb = Regex(
+            "(tin\\s+tức|giá\\s+|hôm\\s+nay|mới\\s+nhất|tỷ\\s+giá|chủ\\s+tịch|thủ\\s+tướng|tổng\\s+bí\\s+thư|tổng\\s+thống|" +
+            "bóng\\s+đá|tỉ\\s+số|kết\\s+quả|google|tìm\\s+kiếm|tra\\s+cứu|xổ\\s+số|giá\\s+vàng|giá\\s+xăng|chứng\\s+khoán|năm\\s+202[56])",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(prompt)
         val webCtx = if (needWeb) fetchDirectWebSnippets(prompt) else ""
 
         val sysPrompt = buildString {
@@ -659,12 +782,13 @@ class MipuBrain(
             append("Thời gian hiện tại ở Việt Nam là $nowStr. ")
             val locSummary = locationWeather.getLocationContextSummary()
             if (locSummary.isNotEmpty()) append("$locSummary ")
-            append("PHONG CÁCH SIÊU CUTE, NGỌT NGÀO & CHỦ ĐỘNG HỎI LẠI: ")
+            append("PHONG CÁCH SIÊU CUTE, NHANH GỌN, CHÍNH XÁC & CHỦ ĐỘNG HỎI LẠI: ")
             append("Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch chuyện liền trước. ")
+            append("ĐỘ CHÍNH XÁC TUYỆT ĐỐI: Luôn đưa ra thông tin, kiến thức, số liệu, ngày tháng thật chính xác, bám sát dữ liệu tra cứu nếu có, tuyệt đối không bịa đặt. ")
             append("Dùng giọng điệu thật dễ thương, tươi vui, nhí nhảnh, ngọt ngào và ấm áp (như 'dạ vâng nè', 'nha chủ nhân ơi', 'úi chà', 'cưng ghê', 'hí hí', 'nè', 'nhé', 'á'). ")
             append("TUYỆT ĐỐI KHÔNG nói kiểu khuôn mẫu máy móc như câu nào cũng mở đầu 'Dạ thưa chủ nhân' hay kết thúc bằng 'Chủ nhân có cần em giúp gì thêm không ạ?'. ")
-            append("Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, không dùng ký hiệu markdown hay gạch đầu dòng. ")
-            append("LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa kể (hoặc gợi mở chủ đề thú vị nếu chủ nhân bảo 'hỏi tôi đi' / 'nói chuyện đi'), để hai bên trò chuyện qua lại thật vui và sống động! ")
+            append("Trả lời THẲNG VÀO TRỌNG TÂM: câu đầu tiên thật ngắn gọn (dưới 15 từ) đưa ngay đáp án chính xác, sau đó mới nối tiếp 1 câu trò chuyện dễ thương và 1 câu hỏi lại; không dùng ký hiệu markdown hay gạch đầu dòng. ")
+            append("LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa kể! ")
             append("THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, hãy luôn trả lời: \"$CREATOR_REPLY\"")
             if (webCtx.isNotEmpty()) append("\n\n$webCtx")
         }
@@ -687,81 +811,104 @@ class MipuBrain(
             put("contents", contents)
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt))))
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.82)
+                put("temperature", 0.65)
                 put("maxOutputTokens", 220)
             })
         }
 
         val models = listOf("gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest")
-        for (model in models) {
-            var conn: HttpURLConnection? = null
-            try {
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=${URLEncoder.encode(apiKey, "UTF-8")}")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 8000
-                    readTimeout = 20000
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode != 200) continue
-
-                val fullAcc = StringBuilder()
-                var sentBuf = ""
-                var firstChunkSent = false
-                val speaker = voicePlayer.createStreamSpeaker()
-
-                BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        val l = line ?: continue
-                        if (!l.startsWith("data: ")) continue
-                        val dataStr = l.substring(6).trim()
-                        if (dataStr == "[DONE]") break
-                        try {
-                            val parts = JSONObject(dataStr).optJSONArray("candidates")
-                                ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
-                            for (i in 0 until parts.length()) {
-                                val chunk = parts.getJSONObject(i).optString("text", "")
-                                if (chunk.isNotEmpty()) {
-                                    fullAcc.append(chunk)
-                                    sentBuf += chunk
-                                    val pair = flushSpeechBuffer(sentBuf, firstChunkSent, speaker)
-                                    sentBuf = pair.first
-                                    firstChunkSent = pair.second
-                                }
-                            }
-                        } catch (_: Exception) {}
+        try {
+            for (model in models) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse&key=${URLEncoder.encode(apiKey, "UTF-8")}")
+                    val c = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 6000
+                        readTimeout = 18000
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     }
+                    conn = c
+                    c.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                    if (c.responseCode != 200) continue
+
+                    val fullAcc = StringBuilder()
+                    var sentBuf = ""
+                    var firstChunkSent = false
+
+                    BufferedReader(InputStreamReader(c.inputStream, Charsets.UTF_8)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val l = line ?: continue
+                            if (!l.startsWith("data: ")) continue
+                            val dataStr = l.substring(6).trim()
+                            if (dataStr == "[DONE]") break
+                            try {
+                                val parts = JSONObject(dataStr).optJSONArray("candidates")
+                                    ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
+                                for (i in 0 until parts.length()) {
+                                    val chunk = parts.getJSONObject(i).optString("text", "")
+                                    if (chunk.isNotEmpty()) {
+                                        fullAcc.append(chunk)
+                                        sentBuf += chunk
+                                        val pair = flushSpeechBuffer(sentBuf, firstChunkSent, speaker, firstAudioTriggered, waitFuture)
+                                        sentBuf = pair.first
+                                        firstChunkSent = pair.second
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    val answer = fullAcc.toString().trim()
+                    if (answer.isNotEmpty()) {
+                        if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
+                        if (sentBuf.isNotBlank()) speaker.enqueue(sentBuf.trim())
+                        MipuStateBus.log("Mipu [Trực tiếp 0-Server]: $answer")
+                        speaker.finish()
+                        recordTurn(prompt, answer)
+                        return answer
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
                 }
-                val answer = fullAcc.toString().trim()
-                if (answer.isNotEmpty()) {
-                    if (sentBuf.isNotBlank()) speaker.enqueue(sentBuf.trim())
-                    MipuStateBus.log("Mipu [Trực tiếp 0-Server]: $answer")
-                    speaker.finish()
-                    recordTurn(prompt, answer)
-                    return answer
-                }
-            } catch (_: Exception) {
-            } finally {
-                try { conn?.disconnect() } catch (_: Exception) {}
             }
+        } finally {
+            waitFuture.cancel(false)
         }
+        speaker.finish()
         return null
     }
 
-    /** Coalesce short sentences and flush complete natural breaths (. ! ? \n) >= 42 chars for silky smooth speech! */
-    private fun flushSpeechBuffer(bufIn: String, firstSentIn: Boolean, speaker: MipuVoicePlayer.StreamSpeaker): Pair<String, Boolean> {
+    /** Ultra-fast Chunk #1 flush (~0.5s TTFA!) + silky complete-sentence Chunk #2+ flush! */
+    private fun flushSpeechBuffer(
+        bufIn: String,
+        firstSentIn: Boolean,
+        speaker: MipuVoicePlayer.StreamSpeaker,
+        firstAudioTriggered: AtomicBoolean,
+        waitFuture: ScheduledFuture<*>
+    ): Pair<String, Boolean> {
         var sentBuf = bufIn
         var firstChunkSent = firstSentIn
         while (true) {
+            val minLen = if (!firstChunkSent) 16 else 45
             val mEnd = Regex("^([\\s\\S]*?[.!?\\n])(?:\\s+|$)").find(sentBuf)
-            if (mEnd != null && mEnd.groupValues[1].trim().length >= 42) {
+            if (mEnd != null && mEnd.groupValues[1].trim().length >= minLen) {
+                if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
                 speaker.enqueue(mEnd.groupValues[1].trim())
                 sentBuf = sentBuf.substring(mEnd.range.last + 1).trimStart()
                 firstChunkSent = true
+            } else if (!firstChunkSent && sentBuf.length >= 55) {
+                val mComma = Regex("^([\\s\\S]*?[,;:])(?:\\s+|$)").find(sentBuf)
+                if (mComma != null && mComma.groupValues[1].trim().length >= 28) {
+                    if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
+                    speaker.enqueue(mComma.groupValues[1].trim())
+                    sentBuf = sentBuf.substring(mComma.range.last + 1).trimStart()
+                    firstChunkSent = true
+                } else break
             } else if (sentBuf.length >= 190) {
+                if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
                 val cut = sentBuf.lastIndexOf(' ', 190).let { if (it < 55) 190 else it }
                 speaker.enqueue(sentBuf.substring(0, cut).trim())
                 sentBuf = sentBuf.substring(cut).trimStart()
@@ -776,6 +923,13 @@ class MipuBrain(
         var sentBuf = ""
         var firstChunkSent = false
         val speaker = voicePlayer.createStreamSpeaker()
+        val firstAudioTriggered = AtomicBoolean(false)
+        val waitFuture: ScheduledFuture<*> = waitScheduler.schedule({
+            if (firstAudioTriggered.compareAndSet(false, true)) {
+                MipuStateBus.log("⏳ Mipu (>1s): ${MipuVoicePlayer.WAITING_SEARCH_TEXT}")
+                speaker.enqueue(MipuVoicePlayer.WAITING_SEARCH_TEXT)
+            }
+        }, 1000L, TimeUnit.MILLISECONDS)
 
         val payload = JSONObject().apply {
             put("message", prompt)
@@ -824,7 +978,7 @@ class MipuBrain(
                                 if (chunk.isNotEmpty()) {
                                     fullAcc.append(chunk)
                                     sentBuf += chunk
-                                    val pair = flushSpeechBuffer(sentBuf, firstChunkSent, speaker)
+                                    val pair = flushSpeechBuffer(sentBuf, firstChunkSent, speaker, firstAudioTriggered, waitFuture)
                                     sentBuf = pair.first
                                     firstChunkSent = pair.second
                                 }
@@ -843,6 +997,8 @@ class MipuBrain(
             }
         }
 
+        if (firstAudioTriggered.compareAndSet(false, true)) waitFuture.cancel(false)
+        else waitFuture.cancel(false)
         val answer = fullAcc.toString().trim().ifEmpty {
             fetchDirectZeroServerFallback(prompt)
         }

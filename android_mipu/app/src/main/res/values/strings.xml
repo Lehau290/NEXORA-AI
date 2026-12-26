@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="mipu_accessibility_desc">Cho phép Mipu AI tự động mở mọi ứng dụng (Zalo, TikTok, YouTube, Facebook...) ngay từ chế độ chạy ngầm mà không bị Android chặn và thực hiện lệnh Về màn hình chính, Quay lại, Chụp màn hình, Khóa màn hình hoàn toàn rảnh tay.</string>
+    <string name="mipu_accessibility_desc">Cho phép Mipu AI tự động mở mọi ứng dụng, tự vào Messenger nhắn tin theo đúng lời bạn nói, tự thả tim/lưu bài viết trên Facebook, Instagram, TikTok và thực hiện lệnh Về màn hình chính, Quay lại, Chụp màn hình, Khóa màn hình hoàn toàn rảnh tay.</string>
 </resources>

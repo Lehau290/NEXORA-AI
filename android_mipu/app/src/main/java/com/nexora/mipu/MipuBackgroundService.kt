@@ -599,7 +599,7 @@ class MipuBackgroundService : Service() {
                     val alts = audioEngine.listenOnce(
                         waitTimeoutSec = 10.0f,
                         maxPhraseSec = 12.0f,
-                        silenceStopSec = 0.80f,
+                        silenceStopSec = 0.55f,
                         isStandby = false
                     )
                     if (alarmEvents.isNotEmpty() || alts.isEmpty()) continue

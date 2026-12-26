@@ -73,6 +73,7 @@ def get_nexora_web_url(path: str = "") -> str:
     except Exception:
         return f"{CLOUD_NEXORA_URL}{path}"
 GREETING_TEXT = "Dạ, chủ nhân có yêu cầu gì ạ?"
+WAITING_SEARCH_TEXT = "Chủ nhân chờ em chút, em đang tra thông tin ạ!"
 CREATOR_REPLY = "Người cha đáng kính của tôi tên Lê Trung Hậu, sinh ngày 29 tháng 9 năm 2006."
 CREATOR_QUERY_RE = re.compile(
     r"(?:(?:người\s+(?:đã\s+)?tạo|ai\s+(?:là\s+người\s+)?(?:đã\s+)?(?:tạo|làm|viết|lập\s+trình|phát\s+triển|sinh|sáng\s+tạo)|cha\s+đẻ|cha\s+của|bố\s+của|tác\s+giả).*(?:bạn|em|mipu|mi\s*pu|m[iíì]\s*p[uúù]|mibu|nexora|trợ\s+lý|chatbot|ai\s+này)|"
@@ -403,6 +404,7 @@ def preload_greeting():
                 pass
 
         common_phrases = [
+            WAITING_SEARCH_TEXT,
             CREATOR_REPLY,
             "Dạ em đã tự động tắt và đóng video YouTube cho chủ nhân rồi ạ!",
             "Dạ em đã dừng phát video cho chủ nhân rồi ạ!",
@@ -1373,12 +1375,50 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
                     f"Mở {app_name} cho chủ nhân rồi nha!",
                 ])
 
-    # 7. Real-time fast Google/Web Search + Streaming Google Gemini -> Real-time Pipelined Voice Speech!
+    # 6.8 Quick PC Messenger shortcut ("vào messenger nhắn cho ... là ...") -> opens Messenger & copies exact text to clipboard!
+    pc_msg_m = re.search(
+        r"(?:(?:vào|mở)\s+messenger\s+)?(?:nhắn\s+tin|nhắn|gửi\s+tin)\s+(?:(?:trên|qua|ở)\s+messenger\s+)?(?:cho|với|tới|đến)\s+([^:,]+?)(?:\s+(?:là|rằng|nội\s+dung(?:\s+là)?|bảo|nói)\s+(.+))?$",
+        norm_cmd,
+        re.I,
+    )
+    if pc_msg_m and "messenger" in p:
+        recip = pc_msg_m.group(1).strip(" ,.:;!?-")
+        body = (pc_msg_m.group(2) or "").strip()
+        open_fn("https://www.messenger.com/")
+        if body:
+            try:
+                cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.run(["clip"], input=body.encode("utf-16le"), creationflags=cf, timeout=2)
+            except Exception:
+                pass
+            return f"Em đã mở Messenger và chép sẵn lời nhắn \"{body}\" cho {recip} rồi nè, chủ nhân dán vào gửi luôn nha! Trên điện thoại Mipu sẽ tự bấm gõ và gửi hoàn toàn tự động luôn đó ạ."
+        return f"Em đã mở Messenger cho chủ nhân nhắn với {recip} rồi nè!"
+
+    # 7. Real-time fast Google/Web Search + Streaming Google Gemini -> 0.5s target TTFA + 1.0s "Chủ nhân chờ em chút..." watchdog!
+    speaker = StreamingVoiceSpeaker() if stream_speak else None
+    first_spoken_lock = threading.Lock()
+    first_spoken = [False]
+    wait_timer = None
+
+    def _on_wait_timeout():
+        with first_spoken_lock:
+            if first_spoken[0]:
+                return
+            first_spoken[0] = True
+        log(f"[Mipu >1s]: {WAITING_SEARCH_TEXT}")
+        if speaker:
+            speaker.enqueue(WAITING_SEARCH_TEXT)
+
+    if speaker:
+        wait_timer = threading.Timer(1.0, _on_wait_timeout)
+        wait_timer.daemon = True
+        wait_timer.start()
+
     web_ctx = ""
     try:
         force_web = bool(re.search(
-            r"(tra google|tìm trên google|tìm kiếm|google|giá vàng|tỷ giá|tin tức|hôm nay|mới nhất|"
-            r"chủ tịch|thủ tướng|tổng bí thư|tổng thống|lãnh đạo|thời sự|kết quả|xổ số|giá xăng|giá đô)",
+            r"(tra google|tìm trên google|tìm kiếm|tra cứu|google|giá vàng|tỷ giá|tin tức|hôm nay|mới nhất|"
+            r"chủ tịch|thủ tướng|tổng bí thư|tổng thống|lãnh đạo|thời sự|kết quả|tỉ số|bóng đá|xổ số|giá xăng|giá đô|chứng khoán|năm 202[56])",
             p,
         ))
         search_q = cmd
@@ -1409,12 +1449,13 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
     sys_prompt = (
         "Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu dễ thương, cute, nhí nhảnh, ngọt ngào và đáng yêu y như người thật đang tâm sự trực tiếp cùng chủ nhân. "
         f"Thời gian hiện tại là {_now_str}. {_loc_ctx}"
-        "PHONG CÁCH SIÊU CUTE, NGỌT NGÀO & CHỦ ĐỘNG HỎI LẠI: "
+        "PHONG CÁCH SIÊU CUTE, NHANH GỌN, CHÍNH XÁC & CHỦ ĐỘNG HỎI LẠI: "
         "Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch câu chuyện liền trước. "
+        "ĐỘ CHÍNH XÁC TUYỆT ĐỐI: Luôn đưa ra thông tin, kiến thức, số liệu, ngày tháng thật chính xác, bám sát dữ liệu tra cứu nếu có, tuyệt đối không bịa đặt. "
         "Dùng giọng điệu thật dễ thương, tươi vui, nhí nhảnh, ngọt ngào và ấm áp (như 'dạ vâng nè', 'nha chủ nhân ơi', 'úi chà', 'cưng ghê', 'hí hí', 'nè', 'nhé', 'á'). "
         "TUYỆT ĐỐI KHÔNG nói kiểu máy móc, sáo rỗng hay lặp đi lặp lại khuôn mẫu như lúc nào cũng mở đầu bằng 'Dạ thưa chủ nhân' "
         "hay câu nào cũng kết thúc bằng 'Chủ nhân cần em giúp gì thêm không ạ?'. "
-        "Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, KHÔNG dùng tiêu đề, danh sách gạch đầu dòng hay ký hiệu markdown. "
+        "Trả lời THẲNG VÀO TRỌNG TÂM: câu đầu tiên thật ngắn gọn (dưới 15 từ) đưa ngay đáp án chính xác, sau đó mới nối tiếp 1 câu trò chuyện dễ thương và 1 câu hỏi lại gắn với chủ đề; KHÔNG dùng tiêu đề, danh sách gạch đầu dòng hay ký hiệu markdown. "
         "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói "
         "(hoặc chủ động gợi chuyện vui nếu chủ nhân bảo 'hỏi tôi đi' / 'nói chuyện đi') để hai bên trò chuyện qua lại thật tự nhiên! "
         "THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, "
@@ -1429,25 +1470,46 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
         provider = get_ai_provider("gemini")
         messages = list(CONVERSATION_HISTORY[-MAX_HISTORY_MESSAGES:]) + [{"role": "user", "content": cmd}]
         parts = []
-        speaker = StreamingVoiceSpeaker() if stream_speak else None
         sent_buf = ""
+        first_chunk_sent = False
 
-        for chunk in provider.stream_generate(messages, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=220, temperature=0.82):
+        def _mark_first_spoken():
+            with first_spoken_lock:
+                if not first_spoken[0]:
+                    first_spoken[0] = True
+                    if wait_timer:
+                        wait_timer.cancel()
+
+        for chunk in provider.stream_generate(messages, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=220, temperature=0.65):
             parts.append(chunk)
             if speaker:
                 sent_buf += chunk
-                # Coalesce short openers & flush complete natural breaths (. ! ? \n) >= 45 chars for silky smooth speech!
+                # Ultra-fast Chunk #1 flush (~0.5s TTFA!) + silky Chunk #2+ complete-sentence flush!
                 while True:
+                    min_len = 16 if not first_chunk_sent else 45
                     m = re.search(r"^(.*?[.!?\n])(?:\s+|$)", sent_buf, re.S)
-                    if m and len(m.group(1).strip()) >= 45:
+                    if m and len(m.group(1).strip()) >= min_len:
+                        _mark_first_spoken()
                         speaker.enqueue(m.group(1).strip())
                         sent_buf = sent_buf[m.end():].lstrip()
+                        first_chunk_sent = True
+                    elif not first_chunk_sent and len(sent_buf) >= 55:
+                        mc = re.search(r"^(.*?[,;:])(?:\s+|$)", sent_buf, re.S)
+                        if mc and len(mc.group(1).strip()) >= 28:
+                            _mark_first_spoken()
+                            speaker.enqueue(mc.group(1).strip())
+                            sent_buf = sent_buf[mc.end():].lstrip()
+                            first_chunk_sent = True
+                        else:
+                            break
                     elif len(sent_buf) >= 190:
+                        _mark_first_spoken()
                         cut = sent_buf.rfind(" ", 0, 190)
                         if cut < 55:
                             cut = 190
                         speaker.enqueue(sent_buf[:cut].strip())
                         sent_buf = sent_buf[cut:].lstrip()
+                        first_chunk_sent = True
                     else:
                         break
 
@@ -1459,6 +1521,7 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
                 sent_buf = answer
 
         if speaker:
+            _mark_first_spoken()
             if sent_buf.strip():
                 speaker.enqueue(sent_buf.strip())
             log(f"[Mipu trả lời trực tiếp]: {answer}")
@@ -1470,6 +1533,10 @@ def _handle_command_core(command: str, opener=None, media_ctrl=None, stream_spea
             return "" if speaker else answer
         return "Dạ em chưa nghe rõ, chủ nhân hỏi lại giúp em nhé!"
     except Exception as e:
+        if wait_timer:
+            wait_timer.cancel()
+        if speaker:
+            speaker.finish()
         log(f"AI error: {e}")
         return "Dạ hiện em chưa kết nối được tới máy chủ AI, chủ nhân kiểm tra mạng giúp em nhé."
 
@@ -1715,7 +1782,7 @@ def main():
                 heard = listener.listen_once(
                     wait_timeout=wait_slice,
                     max_phrase_sec=12.0,
-                    silence_stop_sec=0.78,
+                    silence_stop_sec=0.55,
                     sensitive=True,
                 )
                 # Real Sleep detection ONLY if listen_once wall time jumped > 28s beyond max possible listen time!

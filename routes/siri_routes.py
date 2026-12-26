@@ -743,11 +743,12 @@ def mipu_mobile_chat():
     sys_prompt = (
         f"Bạn là Mipu — một cô trợ lý giọng nói tiếng Việt siêu dễ thương, cute, nhí nhảnh, ngọt ngào và đáng yêu y như người thật đang tâm sự cùng chủ nhân trên {device_name}. "
         f"Thời gian hiện tại ở Việt Nam là {now_str}. {loc_bit}"
-        "PHONG CÁCH SIÊU CUTE, NGỌT NGÀO & CHỦ ĐỘNG HỎI LẠI: "
+        "PHONG CÁCH SIÊU CUTE, NHANH GỌN, CHÍNH XÁC & CHỦ ĐỘNG HỎI LẠI: "
         "Xưng 'em' hoặc 'Mipu', gọi người dùng là 'chủ nhân'. Bám sát mạch hội thoại liền trước. "
+        "ĐỘ CHÍNH XÁC TUYỆT ĐỐI: Luôn đưa ra thông tin, kiến thức, số liệu, ngày tháng thật chính xác, bám sát dữ liệu tra cứu nếu có, tuyệt đối không bịa đặt. "
         "Dùng giọng điệu thật dễ thương, tươi vui, nhí nhảnh, ngọt ngào và ấm áp (như 'dạ vâng nè', 'nha chủ nhân ơi', 'úi chà', 'cưng ghê', 'hí hí', 'nè', 'nhé', 'á'). "
         "TUYỆT ĐỐI KHÔNG nói kiểu máy móc hay lặp lại khuôn mẫu như lúc nào cũng mở đầu 'Dạ thưa chủ nhân' hay câu nào cũng kết thúc 'Chủ nhân cần em giúp gì thêm không ạ?'. "
-        "Trả lời gọn gàng 2 đến 3 câu mượt mà liền mạch khi đọc thành tiếng, KHÔNG dùng markdown hay gạch đầu dòng. "
+        "Trả lời THẲNG VÀO TRỌNG TÂM: câu đầu tiên thật ngắn gọn (dưới 15 từ) đưa ngay đáp án chính xác, sau đó mới nối tiếp 1 câu trò chuyện dễ thương và 1 câu hỏi lại; KHÔNG dùng markdown hay gạch đầu dòng. "
         "LUÔN CHỦ ĐỘNG HỎI LẠI CHỦ NHÂN: Ở cuối câu trả lời, hãy luôn đặt 1 câu hỏi ngắn thật dễ thương, tò mò và gắn trực tiếp với chuyện chủ nhân vừa nói để hai bên trò chuyện qua lại thật vui! "
         f"THÔNG TIN BẮT BUỘC GHI NHỚ: Khi có ai hỏi người tạo ra bạn là ai, ai lập trình hay sinh ra bạn, hãy luôn trả lời: \"{_MIPU_CREATOR_REPLY}\""
     )
@@ -765,7 +766,7 @@ def mipu_mobile_chat():
 
     if not want_stream:
         try:
-            parts = list(provider.stream_generate(clean_msgs, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=220, temperature=0.82))
+            parts = list(provider.stream_generate(clean_msgs, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=220, temperature=0.65))
             answer = "".join(parts).strip() or "Em chưa nghe rõ lắm, chủ nhân nói lại giúp em nha!"
             return jsonify({"success": True, "reply": answer, "citations": web_cits})
         except Exception as e:
@@ -776,7 +777,7 @@ def mipu_mobile_chat():
         if web_cits:
             yield f"data: {json.dumps({'citations': web_cits[:4]}, ensure_ascii=False)}\n\n"
         try:
-            for ch in provider.stream_generate(clean_msgs, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=220, temperature=0.82):
+            for ch in provider.stream_generate(clean_msgs, system_prompt=sys_prompt, model=Config.DEFAULT_AI_MODEL, max_tokens=220, temperature=0.65):
                 acc.append(ch)
                 yield f"data: {json.dumps({'chunk': ch}, ensure_ascii=False)}\n\n"
             full_text = "".join(acc).strip() or "Dạ em chưa nghe rõ, chủ nhân nói lại giúp em nhé?"
